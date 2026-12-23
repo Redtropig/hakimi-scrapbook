@@ -109,7 +109,11 @@ test('恢复提交后备份切换被打断，重新打开时仍能恢复回退�
   const {s,dir,open,current}=threeVersions(t)
   const ticket=s.preview('previous').ticket
   const fault=failRename(t,dir,'previous')
-  try { s.restore('previous',ticket) } catch (err) { assert.match(err.message,/simulated commit failure/) }
+  assert.throws(()=>s.restore('previous',ticket),err=>{
+    assert.match(err.message,/备份切换未完成/)
+    assert.match(err.cause.message,/simulated commit failure/)
+    return true
+  })
   fault.mock.restore()
   assert.equal(open().read().enabled,false)
   open().bind(key)
@@ -132,7 +136,7 @@ test('从自动备份或快照恢复再启用，不消耗恢复前的版本',t=>
 test('超容活动册可预览健康快照，恢复前检查变化并保全损坏文件',t=>{
   const {s,dir}=threeVersions(t)
   const file=path.join(dir,'book.json')
-  fs.writeFileSync(file,'x'.repeat(4*1024*1024+1))
+  fs.writeFileSync(file,'x'.repeat(4*1024*1024+71))
   assert.throws(()=>s.read(),/容量/)
   const before=s.preview('snapshot')
   fs.appendFileSync(file,'!')
@@ -163,8 +167,75 @@ test('普通修改可以赋值为假，恢复流程遇到无关的暂存册拒�
   assert.equal(s.read().enabled,false)
   const previous=path.join(dir,'previous.json')
   const contents=fs.readFileSync(previous)
-  fs.copyFileSync(previous,path.join(dir,'rollback.json'))
+  // Ordinary writes now also stage the prior revision. Use an older, unrelated
+  // snapshot here, not a byte-for-byte copy of the legitimate rollback target.
+  fs.copyFileSync(path.join(dir,'snapshot.json'),path.join(dir,'rollback.json'))
   assert.throws(()=>s.preview('previous'),/恢复中的备份/)
   assert.equal(s.read().rev,next.rev)
   assert.deepEqual(fs.readFileSync(previous),contents)
+})
+
+test('恢复后普通保存中断不会消耗回退版，再次写入能正常轮换',t=>{
+  const {s,dir,open,current}=threeVersions(t)
+  s.restore('snapshot',s.preview('snapshot').ticket)
+  const enabled=s.bind(key)
+  const before=s.preview('previous')
+  const fault=failRename(t,dir,'book')
+  assert.throws(()=>s.write(enabled.rev,b=>{b.recall=true}),/simulated commit failure/)
+  fault.mock.restore()
+  assert.equal(open().read().rev,enabled.rev)
+  assert.equal(open().preview('previous').ticket,before.ticket)
+  const prev=()=>JSON.parse(fs.readFileSync(path.join(dir,'previous.json'),'utf8')).rev
+  assert.equal(prev(),current.rev)
+  open().write(enabled.rev,b=>{b.recall=true})
+  assert.equal(prev(),enabled.rev)
+})
+test('普通写入已提交但备份轮换中断，重开后能预览并恢复',t=>{
+  const {s,dir,open,current}=threeVersions(t)
+  const fault=failRename(t,dir,'previous')
+  assert.throws(()=>s.write(current.rev,b=>{b.recall=true}))
+  fault.mock.restore()
+  assert.equal(open().read().recall,true)
+  const backup=open().preview('previous')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,current.rev)
+  assert.equal(open().restore('previous',backup.ticket).recall,false)
+})
+test('已有损坏副本必须移走原件，只复制时仍保留两份文件',t=>{
+  const {s,dir}=threeVersions(t)
+  const bad=path.join(dir,'damaged.json')
+  const file=path.join(dir,'book.json')
+  fs.writeFileSync(file,'broken')
+  fs.writeFileSync(bad,'earlier')
+  fs.copyFileSync(bad,path.join(dir,'saved'))
+  const {ticket}=s.preview('snapshot')
+  assert.throws(()=>s.restore('snapshot',ticket),/移走/)
+  assert.equal(fs.readFileSync(file,'utf8'),'broken')
+  assert.equal(fs.readFileSync(bad,'utf8'),'earlier')
+  fs.renameSync(bad,path.join(dir,'moved'))
+  assert.equal(s.restore('snapshot',ticket).enabled,false)
+  assert.equal(fs.readFileSync(bad,'utf8'),'broken')
+  assert.equal(fs.readFileSync(path.join(dir,'moved'),'utf8'),'earlier')
+})
+test('损坏原册回退也失败时保留两个原因，外层提示不含底层路径',t=>{
+  const {s,dir}=threeVersions(t)
+  fs.writeFileSync(path.join(dir,'book.json'),'{')
+  const {ticket}=s.preview('snapshot')
+  const rename=fs.renameSync
+  const fault=t.mock.method(fs,'renameSync',(a,b)=>{
+    if(b===path.join(dir,'book.json')) {
+      const rollback=a.endsWith('damaged.json')
+      throw Object.assign(new Error(rollback?'rollback path':'write path'),{code:rollback?'EBUSY':'ENOSPC'})
+    }
+    return rename(a,b)
+  })
+  assert.throws(()=>s.restore('snapshot',ticket),err=>{
+    assert.match(err.message,/写入.*回退.*损坏副本/)
+    assert.match(err.message,/空间不足.*占用/)
+    assert.doesNotMatch(err.message,/path/)
+    assert.deepEqual(err.errors.map(e=>e.message),['write path','rollback path'])
+    return true
+  })
+  fault.mock.restore()
+  assert.equal(fs.readFileSync(path.join(dir,'damaged.json'),'utf8'),'{')
+  assert.equal(s.restore('snapshot',s.preview('snapshot').ticket).enabled,false)
 })

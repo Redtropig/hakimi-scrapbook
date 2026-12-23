@@ -68,6 +68,9 @@ try {
   assert.equal(resumed.pages[0].title,'空港')
   assert.equal(resumed.recall,true)
   assert.deepEqual(resumed,activeBook)
+  await manager.runHook('onBeforeWake',wake)
+  await manager.runHook('onAfterReply',after)
+  assert.deepEqual(await action('view'),resumed,'the first capture must stay deduplicated after replacement')
   const before=await action('change',{op:'add',rev:resumed.rev,title:'渡轮'})
   const name='previous'
   const {ticket}=await action('preview',{name})

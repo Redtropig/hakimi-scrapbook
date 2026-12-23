@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { fingerprint } from '../extensions/hakimi-scrapbook/storage.mjs'
 const api=await import('../extensions/hakimi-scrapbook/plugin.mjs').catch(e=>{
   if(e.code!=='ERR_MODULE_NOT_FOUND') throw e
   return {}
@@ -27,7 +29,8 @@ function app(t) {
   const send=(s,more={})=>p.hooks.onAfterReply({...sent,messages:[s],...more})
   function enable() { start(); wake('你好') }
   function chat(q,r) { const hint=wake(q); send(r); return hint }
-  return {view,action,start,wake,send,enable,chat,p,advance:ms=>{time+=ms}}
+  const dir=path.join(home,'hakimi-scrapbook')
+  return {view,action,start,wake,send,enable,chat,p,dir,advance:ms=>{time+=ms}}
 }
 const demo={title:'松涛',author:'晚风',version:'录音室版',kind:'音乐',tags:['海边'],note:'我喜欢开场的短笛。'}
 test('仅主人 QQ 私聊可绑定，需要明确指令及后续主人唤醒双重确认',t=>{
@@ -254,16 +257,146 @@ test('撤销只释放该次聊天操作，新唤醒可重试，无新唤醒的�
   a.send(noteBubble)
   assert.equal(a.view().pages[1].notes.length,1)
 })
-test('同名同版本不同作者在澄清后可分别收到同一批注',t=>{
+test('重名且版本不足以区分时放弃澄清，不用作者代替版本或猜选书页',t=>{
+  for(const versions of [['',''],['现场版','现场版'],['Ａ版','a版']]){
+    const a=app(t);a.enable()
+    a.action('recall',{value:true})
+    for(const [i,author] of ['暮春','知秋'].entries()) a.action('add',{title:'微光',author,version:versions[i]})
+    a.chat('听《微光》','给这页添一句：尾奏很好听')
+    assert.doesNotMatch(JSON.stringify(a.wake('刚才的呢')),/暮春|知秋|前者|后者/)
+    a.send('前者')
+    assert.deepEqual(a.view().pages.map(p=>p.notes.length),[0,0])
+  }
+})
+test('单页缺版本时仅提供版本和占位词，不向模型透露作者、批注或来源',t=>{
   const a=app(t);a.enable()
   a.action('recall',{value:true})
-  for(const author of ['甲','乙']) a.action('add',{title:'微光',author})
+  a.action('add',{title:'微光',author:'暮春',source:'NCM:1234'})
+  a.action('add',{title:'微光',author:'知秋',version:'现场版'})
   for(const choice of ['前者','后者','后者']){
     a.chat('听《微光》','给这页添一句：尾奏很好听')
-    assert.match(a.wake('刚才的呢').extraPrompt,/前者/)
+    const prompt=a.wake('刚才的呢').extraPrompt
+    assert.match(prompt,/未标版本.*现场版/)
+    assert.doesNotMatch(prompt,/暮春|知秋|尾奏|1234/)
     a.send(choice)
   }
   assert.deepEqual(a.view().pages.map(p=>p.notes.length),[1,1])
+})
+test('恢复提交后若轮换失败，恢复前的旧开启请求不能解除暂停',t=>{
+  const a=app(t);a.enable();a.action('backup')
+  a.action('add',demo)
+  a.action('recall',{value:true})
+  a.start()
+  const name='snapshot'
+  const {ticket}=a.p.actions.preview.run({payload:{name}})
+  const rename=fs.renameSync
+  const fault=t.mock.method(fs,'renameSync',(src,dest)=>{
+    if(dest===path.join(a.dir,'previous.json')) throw new Error('internal path')
+    return rename(src,dest)
+  })
+  assert.throws(()=>a.action('recover',{name,ticket}))
+  fault.mock.restore()
+  assert.equal(a.view().enabled,false)
+  a.wake('你好')
+  assert.equal(a.view().enabled,false)
+  a.enable()
+  assert.equal(a.view().enabled,true)
+  assert.equal(a.view().recall,false)
+  assert.equal(a.p.actions.preview.run({payload:{name:'previous'}}).count,1)
+})
+test('旧版无页面编号的去重记录在两分钟内生效，过期后允许再次批注',t=>{
+  const a=app(t);a.enable()
+  const line='《风铃》收进册子，贴个轻快。批注：前奏'
+  a.chat('听歌',line)
+  const f=path.join(a.dir,'book.json')
+  const b=JSON.parse(fs.readFileSync(f))
+  delete b.rollbackRev
+  delete b.undo.chatKey
+  b.seen[0].key=fingerprint(b,['add','风铃','','','前奏',['轻快']])
+  fs.writeFileSync(f,JSON.stringify(b))
+  a.advance(119999)
+  a.chat('听歌',line)
+  assert.equal(a.view().pages[0].notes.length,1)
+  a.advance(1)
+  a.chat('听歌',line)
+  assert.equal(a.view().pages[0].notes.length,2)
+})
+
+// A valid old-format book at the byte boundary. Use real notes, no padding fields.
+function fullBook(t) {
+  const a=app(t);a.enable();a.action('add',demo);a.action('recall',{value:true})
+  const f=path.join(a.dir,'book.json')
+  const b=JSON.parse(fs.readFileSync(f))
+  delete b.rollbackRev
+  for(let i=0;i<70;i++) {
+    b.pages.push({...b.pages[0],id:randomUUID(),title:'练习曲'+i,
+      notes:Array.from({length:120},()=>({at:b.updated,text:'弦'}))})
+  }
+  const max=4*1024*1024
+  let left=max-Buffer.byteLength(JSON.stringify(b))
+  for(const p of b.pages.slice(1)) for(const n of p.notes) {
+    const add=Math.min(left,477)
+    n.text='弦'.repeat(1+Math.floor(add/3))+'a'.repeat(add%3)
+    left-=add
+  }
+  fs.writeFileSync(f,JSON.stringify(b))
+  assert.equal(fs.statSync(f).size,max)
+  assert.equal(a.view().pages.length,71)
+  return a
+}
+test('旧册恰好四兆时允许在面板关闭回忆、暂停，也可由主人指令暂停',t=>{
+  const a=fullBook(t)
+  assert.equal(a.action('recall',{value:false}).recall,false)
+  assert.equal(a.action('pause').enabled,false)
+  a.enable()
+  a.action('recall',{value:true})
+  a.start({args:'暂停'})
+  assert.equal(a.view().enabled,false)
+  assert.equal(a.view().recall,false)
+  assert.deepEqual(a.wake('翻翻私藏'),{})
+  assert.equal(a.view().pages.length,71)
+})
+test('满册快照能恢复、回退和再次恢复，超限编辑不会动原册和回退版',t=>{
+  const a=fullBook(t)
+  const preview=name=>a.p.actions.preview.run({payload:{name}})
+  const restore=name=>a.action('recover',{name,ticket:preview(name).ticket})
+  a.action('backup')
+  a.action('undo')
+  const restored=restore('snapshot')
+  assert.equal(restored.pages.length,71)
+  assert.equal(restored.enabled,false)
+  assert.equal(restored.recall,false)
+  a.enable()
+  const before=preview('previous')
+  assert.equal(before.count,70)
+  assert.throws(()=>a.action('add',{title:'额外的一曲'}),/容量/)
+  assert.equal(preview('previous').ticket,before.ticket)
+  assert.equal(restore('previous').pages.length,70)
+  assert.equal(restore('previous').pages.length,71)
+})
+test('容量拒绝不会轮换旧备份或生成未完成的恢复文件',t=>{
+  const a=fullBook(t)
+  const preview=()=>a.p.actions.preview.run({payload:{name:'previous'}})
+  const before=preview()
+  assert.throws(()=>a.action('add',{title:'额外的一曲'}),/容量/)
+  assert.equal(preview().ticket,before.ticket)
+  assert.ok(!fs.existsSync(path.join(a.dir,'rollback.json')))
+})
+test('真正的磁盘故障不能伪报暂停成功，私聊不回传故障详情',t=>{
+  const a=app(t);a.enable()
+  a.action('recall',{value:true})
+  const rename=fs.renameSync
+  const fault=t.mock.method(fs,'renameSync',(src,dest)=>{
+    if(dest===path.join(a.dir,'book.json')) throw new Error('private path')
+    return rename(src,dest)
+  })
+  const outcome=a.start({args:'暂停'})
+  fault.mock.restore()
+  assert.match(outcome.reply,/未能确认暂停.*停用/)
+  assert.doesNotMatch(outcome.reply,/private path/)
+  assert.equal(a.view().enabled,true)
+  a.start({args:'暂停'})
+  assert.equal(a.view().enabled,false)
 })
 test('抽页允许已支持的来源编号，查询不进入正文，也不放宽正文限制',t=>{
   const a=app(t);a.enable()
