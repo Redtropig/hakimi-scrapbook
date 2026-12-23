@@ -101,9 +101,11 @@ test('恢复提交中断，重启后仍有原册与原恢复来源',t=>{
   assert.throws(()=>s.restore('previous',before.ticket))
   fault.mock.restore()
   assert.equal(open().read().rev,current.rev)
-  assert.equal(open().preview('previous').ticket,before.ticket)
+  const retry=open().preview('previous')
+  assert.notEqual(retry.ticket,before.ticket)
+  assert.throws(()=>open().restore('previous',before.ticket),/预览/)
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,saved.rev)
-  assert.equal(open().restore('previous',before.ticket).enabled,false)
+  assert.equal(open().restore('previous',retry.ticket).enabled,false)
 })
 test('恢复提交后备份切换被打断，重新打开时仍能恢复回退版本',t=>{
   const {s,dir,open,current}=threeVersions(t)
@@ -184,20 +186,21 @@ test('恢复后普通保存中断不会消耗回退版，再次写入能正常�
   assert.throws(()=>s.write(enabled.rev,b=>{b.recall=true}),/simulated commit failure/)
   fault.mock.restore()
   assert.equal(open().read().rev,enabled.rev)
-  assert.equal(open().preview('previous').ticket,before.ticket)
+  assert.notEqual(open().preview('previous').ticket,before.ticket)
   const prev=()=>JSON.parse(fs.readFileSync(path.join(dir,'previous.json'),'utf8')).rev
   assert.equal(prev(),current.rev)
   open().write(enabled.rev,b=>{b.recall=true})
   assert.equal(prev(),enabled.rev)
 })
 test('普通写入已提交但备份轮换中断，重开后能预览并恢复',t=>{
-  const {s,dir,open,current}=threeVersions(t)
+  const {s,dir,open,current,saved}=threeVersions(t)
   const fault=failRename(t,dir,'previous')
   assert.throws(()=>s.write(current.rev,b=>{b.recall=true}))
   fault.mock.restore()
   assert.equal(open().read().recall,true)
   const backup=open().preview('previous')
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,current.rev)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,saved.rev)
+  assert.equal(backup.at,current.updated)
   assert.equal(open().restore('previous',backup.ticket).recall,false)
 })
 test('已有损坏副本必须移走原件，只复制时仍保留两份文件',t=>{
@@ -449,7 +452,116 @@ test('隔离或恢复期间改名失败，原册、暂存原件和原回退版�
     const retry=open().preview('snapshot')
     if(target!=='previous') assert.equal(open().restore('snapshot',retry.ticket).enabled,false)
     assert.deepEqual(read('interrupted'),bytes)
+    if(target==='previous') {
+      assert.deepEqual(read('previous'),prior)
+      assert.deepEqual(read('rollback'),original)
+      open().bind(key)
+    }
     assert.deepEqual(read('previous'),original)
     assert.equal(fs.existsSync(file('rollback')),false)
+  }
+})
+
+// Model a failure immediately before or after the active book's commit point.
+function healthyStage(t,target='previous') {
+  const env=threeVersions(t), {s,dir,current}=env
+  const file=n=>path.join(dir,n+'.json')
+  const read=n=>fs.readFileSync(file(n))
+  const images=()=>fs.readdirSync(dir).sort().map(n=>[n,fs.readFileSync(path.join(dir,n),'utf8')])
+  const one=s.write(current.rev,b=>{
+    b.pages.push({id:b.rev,kind:'音乐',title:'虚构片段',tags:[],notes:[],author:'',version:'',
+      source:'',created:1,lastRead:1,archived:false})
+  })
+  const fault=failRename(t,dir,target)
+  assert.throws(()=>s.write(one.rev,b=>{b.pages=[]}),/simulated commit failure|备份切换未完成/)
+  fault.mock.restore()
+  assert.equal(JSON.parse(read('rollback')).rev,one.rev)
+  return {...env,file,read,images}
+}
+test('健康暂存册在提交前后均只读预览，重复查看和取消不切换任何副本',t=>{
+  for(const target of ['previous','book']) {
+    const {open,images}=healthyStage(t,target)
+    const before=images()
+    for(const name of ['previous','snapshot']) {
+      const info=open().preview(name)
+      assert.deepEqual(images(),before)
+      assert.equal(info.count,Number(target==='previous' && name==='previous'))
+      assert.equal(info.staged,target==='previous')
+      assert.equal(info.canIsolate,false)
+      assert.equal(info.pending,false)
+      assert.deepEqual(open().preview(name),info)
+      assert.deepEqual(images(),before)
+    }
+  }
+})
+test('手动快照缺失、损坏或属于另一册，预览失败也保留健康暂存册与旧备份',t=>{
+  for(const target of ['previous','book']) for(const issue of ['missing','damaged','foreign']) {
+    const {open,file,images}=healthyStage(t,target)
+    if(issue==='missing') fs.unlinkSync(file('snapshot'))
+    if(issue==='damaged') fs.writeFileSync(file('snapshot'),'{')
+    if(issue==='foreign') fs.writeFileSync(file('snapshot'),JSON.stringify(setup(t).open().bind('qq:private:22002')))
+    const before=images()
+    assert.throws(()=>open().preview('snapshot'))
+    assert.deepEqual(images(),before)
+  }
+})
+test('确认后才切换健康暂存版，恢复所见来源，保留确认前的当前册',t=>{
+  for(const target of ['previous','book']) for(const name of ['previous','snapshot']) {
+    const {open,read,file,images}=healthyStage(t,target)
+    const before=images(), original=read('book'), manual=read('snapshot')
+    const info=open().preview(name)
+    assert.throws(()=>open().restore(name==='previous'?'snapshot':'previous',info.ticket))
+    assert.deepEqual(images(),before)
+    const restored=open().restore(name,info.ticket)
+    assert.equal(restored.pages.length,Number(target==='previous' && name==='previous'))
+    assert.equal(restored.enabled,false)
+    assert.equal(restored.recall,false)
+    assert.deepEqual(read('previous'),original)
+    assert.deepEqual(read('snapshot'),manual)
+    assert.equal(fs.existsSync(file('interrupted')),false)
+    assert.equal(fs.existsSync(file('rollback')),false)
+    assert.throws(()=>open().restore(name,info.ticket))
+  }
+})
+test('确认时重新核对暂存版、原册、旧自动备份和所选快照，拒绝过期确认',t=>{
+  for(const name of ['previous','snapshot']) {
+    for(const changed of ['book','rollback','previous',...(name==='snapshot'?['snapshot']:[])]) {
+      const {open,file,images}=healthyStage(t)
+      const {ticket}=open().preview(name)
+      fs.appendFileSync(file(changed),' ')
+      const before=images()
+      assert.throws(()=>open().restore(name,ticket),/预览/)
+      assert.deepEqual(images(),before)
+    }
+  }
+})
+test('没有旧自动备份时能直接查看暂存的上一版，正常写入仍可完成轮换',t=>{
+  const {open,file,images,read}=healthyStage(t)
+  fs.unlinkSync(file('previous'))
+  const before=images(), prior=read('rollback')
+  const info=open().preview('previous')
+  assert.equal(info.count,1)
+  assert.deepEqual(images(),before)
+  const current=open().read()
+  open().backup(current.rev)
+  assert.deepEqual(read('previous'),prior)
+  assert.equal(fs.existsSync(file('rollback')),false)
+  assert.throws(()=>open().restore('previous',info.ticket),/预览/)
+})
+test('确认后切换失败可重试，提交原册失败仍能找回预览的上一版',t=>{
+  for(const target of ['previous','rollback','book']) {
+    const {open,dir,read,images}=healthyStage(t)
+    const before=images(), original=read('book'), prior=read('rollback')
+    const {ticket}=open().preview('previous')
+    const fault=failRename(t,dir,target)
+    assert.throws(()=>open().restore('previous',ticket))
+    fault.mock.restore()
+    assert.deepEqual(read('book'),original)
+    if(target==='previous') assert.deepEqual(images(),before)
+    else assert.deepEqual(read('previous'),prior)
+    const retry=open().preview('previous')
+    assert.equal(retry.count,1)
+    assert.equal(open().restore('previous',retry.ticket).pages.length,1)
+    assert.deepEqual(read('previous'),original)
   }
 })

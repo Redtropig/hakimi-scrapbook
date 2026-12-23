@@ -1,6 +1,6 @@
 {
   "name": "hakimi-scrapbook",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "description": "猫猫的私藏册 · 在本机保存音乐和影片手记",

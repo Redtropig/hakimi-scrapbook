@@ -132,6 +132,21 @@ test('健康原册选择恢复旧备份时提示隔离和保留原册两种选�
   assert.equal(out[0].payload.op,'recover')
   assert.equal(out[0].payload.name,'previous')
 })
+test('健康暂存版在确认前标明来源和备份切换，取消不会提交恢复',async()=>{
+  for(const manual of [true,false]) {
+    const {$,out,deliver}=await panel()
+    $('prefs').onclick()
+    const label=manual?'查看手动快照':'查看上次写入前的备份'
+    $('fields').children.find(btn=>btn.textContent===label).onclick()
+    await deliver({at:123,count:1,ticket:'verified',staged:true})
+    const text=$('fields').children.map(e=>e.textContent).join('')
+    assert.match(text,manual?/手动快照/:/暂存的上一版/)
+    assert.match(text,/确认.*切换/)
+    assert.doesNotMatch(text,/隔离|损坏|interrupted/)
+    $('close').onclick()
+    assert.equal(out.length,0)
+  }
+})
 test('面板可搜索兼容字符，未抽到作品时不给成功提示',async()=>{
   const {$,out,deliver}=await panel()
   $('search').value='a'
