@@ -61,6 +61,7 @@ export function createPlugin(home,clock=Date.now) {
       if(args==='取消') { enroll=null;return reply('已取消本次申请。已有设置不变。') }
       if(modes.includes(args)) {
         enroll=null
+        if(Object.hasOwn(c,'verifiedOwnerInput') && c.verifiedOwnerInput!==true) return {handled:true}
         const b=db().read()
         if(b && !belongs(b,key)) return {handled:true}
         enroll={key,mode:args,at:clock(),rev:b?.rev??null,migrate:b?.schema===1 && args!=='开启'}
@@ -120,7 +121,8 @@ export function createPlugin(home,clock=Date.now) {
     const key=c.sessionKey, id=ownerId(key), now=clock()
     const q=String(c.recentUserText??'').trim()
     const active=c.reason==='proactiveCheck' && c.unreadCount===0 && !q && !hit && !enroll
-    if(!id || c.isOwnerSession!==true || (!active && !verified(hit,c,q,now)) || excludesRecord(q)) {
+    const trusted=!Object.hasOwn(c,'replyDeliveryAvailable') || c.replyDeliveryAvailable===true
+    if(!id || c.isOwnerSession!==true || (!active && (!trusted || !verified(hit,c,q,now))) || excludesRecord(q)) {
       reset()
       return {}
     }
@@ -202,9 +204,8 @@ export function createPlugin(home,clock=Date.now) {
   }
   function before(c) {
     const out=wake(c)
-    if(!gate || !Object.hasOwn(c,'replyDeliveryAvailable')) return out
     // On capable hosts, a missing receipt is never permission to save the first bubble.
-    if(c.replyDeliveryAvailable!==true) { gate=null; return out }
+    if(!gate || c.replyDeliveryAvailable!==true) return out
     gate.delivery=randomUUID()
     return {...out,requestReplyDelivery:gate.delivery}
   }

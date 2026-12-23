@@ -17,8 +17,9 @@ const previous=process.argv.slice(3).find(arg=>!arg.startsWith('--'))
 fs.cpSync(previous?path.resolve(previous):path.resolve('extensions',id),dest,{recursive:true})
 const upgrading=JSON.parse(fs.readFileSync(path.join(dest,'extension.json'))).version.startsWith('0.1.')
 let delivered,seq=0
+const liveInput=()=>({replySource:{messageId:String(++seq),receivedAt:Date.now(),current:()=>true}})
 const message=async(q,more={})=>{
-  const replySource={messageId:String(++seq),receivedAt:Date.now(),current:()=>true}
+  const {replySource}=liveInput()
   const result=await manager.runHook('onMessage',{...command,text:q,rawText:q,...more},{replySource})
   assert.equal(result.replies.length,0)
   const decision=await manager.runHook('onBeforeWake',{...wake,recentUserText:q},{replySource})
@@ -56,7 +57,12 @@ try {
   await manager.testCommand(id,'/私藏 开启',{sessionKey:command.sessionKey,userId:'0'})
   await manager.runHook('onBeforeWake',wake)
   assert.equal((await action('view')).bound,false)
-  const c=await manager.runCommand(upgrading?'/私藏 开启':'/私藏 推荐',command)
+  if(!upgrading && process.argv.includes('--expect-delivery')){
+    await manager.runCommand('/私藏 推荐带旧评',command)
+    await message('无需改变')
+    assert.equal((await action('view')).bound,false,'an echo cannot request enrollment')
+  }
+  const c=await manager.runCommand(upgrading?'/私藏 开启':'/私藏 推荐',command,liveInput())
   assert.ok(c.handled && c.reply)
   if(!upgrading) {
     await manager.runHook('onBeforeWake',wake)
@@ -153,7 +159,7 @@ try {
   assert.equal(restored.pages.length,1)
   assert.equal(restored.enabled,false)
   assert.equal(restored.recall,false)
-  await manager.runCommand('/私藏 开启',command)
+  await manager.runCommand('/私藏 开启',command,liveInput())
   await message('验证')
   assert.equal((await action('view')).enabled,true)
   assert.equal((await action('preview',{name})).count,before.pages.length)
@@ -197,7 +203,7 @@ try {
   assert.deepEqual(fs.readFileSync(file('previous')),unchanged[0])
   assert.deepEqual(fs.readFileSync(file('snapshot')),unchanged[3])
   assert.equal(fs.existsSync(file('rollback')),false)
-  await manager.runCommand('/私藏 推荐',command)
+  await manager.runCommand('/私藏 推荐',command,liveInput())
   await message('验证')
   const recovered=await action('view')
   assert.equal(recovered.mode,'推荐')
@@ -220,7 +226,7 @@ try {
   fs.writeFileSync(path.join(sample,'index.mjs'),"export default {id:'local-fixture',name:'演示',version:'1.0.0',module:'daily',hooks:{onBeforeWake(c){return c.reason==='proactiveCheck'?{extraPrompt:'鱼缸'.repeat(150)}:{}}}}")
   manager=open(intact)
   await manager.init()
-  await manager.runCommand('/私藏 推荐带旧评',command)
+  await manager.runCommand('/私藏 推荐带旧评',command,liveInput())
   await message('确认')
   assert.equal((await action('view')).quotes,true)
   await message('听歌')
