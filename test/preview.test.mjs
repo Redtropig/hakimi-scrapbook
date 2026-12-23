@@ -20,6 +20,12 @@ test('演示只在回环地址运行，示例可修改，拒绝外部来源',asy
   }
   const r=await fetch(url)
   assert.ok(r.ok)
+  assert.match(await (await fetch(url+'/zoom')).text(),/zoom:2/)
+  assert.match(await (await fetch(url+'/narrow')).text(),/360px/)
+  assert.match(await (await fetch(url+'/medium')).text(),/768px/)
+  const story=await (await fetch(url+'/offline')).text()
+  assert.match(story,/雾港末班车/)
+  assert.doesNotMatch(story,/postMessage|fetch\(/)
   assert.equal((await action('https://untrusted.invalid','view')).status,403)
   assert.equal((await action(url,'notAnAction')).status,400)
   const b=await (await action(url,'view')).json()

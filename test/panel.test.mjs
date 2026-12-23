@@ -202,3 +202,23 @@ test('关联表单目标有版本，提交使用打开时版本，空目标不�
   assert.equal(out[0].payload.id,'demo')
   assert.equal(out[0].payload.rev,'one')
 })
+test('有回礼或递出历史时，编辑表单对标题、来源和版本显示只读',async()=>{
+  for(const form of [
+    {...pages[0],offered:{at:1,by:'cat',scene:'随缘'}},
+    {...pages[0],gifts:[{from:'from',at:10,by:'owner'}]},
+    pages[0]
+  ]){
+    const other={...pages[0],id:'from',title:'故事',gifts:form===pages[0]?[{from:'demo',at:2,by:'owner'}]:[]}
+    const {$}=await panel({...initial,pages:[form,other]})
+    editForm($)
+    const controls=walk($('fields'))
+    for(const field of ['title','version','source']) assert.equal(controls.find(e=>e.name===field).readOnly,true)
+    assert.ok(controls.some(e=>e.textContent?.includes('另建一页')))
+  }
+})
+test('未授予主动资格时，选择范围不允许直接加入主动分享',async()=>{
+  const {$}=await panel({...initial,mode:'推荐',recall:true,active:false})
+  $('organize').onclick()
+  button($('fields'),'选择这页的分享范围').onclick()
+  assert.ok(!walk($('fields')).some(e=>e.value==='active'))
+})

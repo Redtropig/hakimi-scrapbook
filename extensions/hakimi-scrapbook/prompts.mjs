@@ -7,13 +7,19 @@ export function suitable(p) {
   return !p.archived && p.access!=='local' && [...p.title].length<=40 && [...p.version].length<=16 &&
     [p.title,p.version,...p.tags].every(safe)
 }
+export function included(p,g) {
+  return !!g && suitable(p) && (p.access ? p.opt===g.id :
+    p.by==='cat' && p.period===g.id && p.created>=g.at)
+}
 export function rights(b,p) {
   if(!b.enabled || !b.recall || !suitable(p)) return 'local'
   if(!b.grant) return 'legacy'
   const g=b.grant
-  if(p.access) return p.opt===g.id ? p.access : 'local'
-  if(p.by!=='cat' || p.period!==g.id || p.created<g.at) return 'local'
-  return p.fold?.by==='cat' && p.fold.scene==='随缘' && p.fold.at>=g.at ? 'active':'topic'
+  if(!included(p,g)) return 'local'
+  if(p.access) {
+    return p.access==='active' && g.active && p.fold?.scene==='随缘'?'active':'topic'
+  }
+  return g.active && p.fold?.by==='cat' && p.fold.scene==='随缘' && p.fold.at>=g.at ? 'active':'topic'
 }
 function excerpt(p,g) {
   if(!g?.quote) return null
@@ -36,7 +42,7 @@ export function card(p,b,explicit=false,proactive=false) {
   const text=prefix+JSON.stringify(details)+tip
   return text.length<=500?{p,text,noteId:note?.id}:null
 }
-export const hold=q=>/今天(?:先)?别推荐|先听我吐槽|只想(?:说说|吐槽|倾诉)|别推荐|不要推荐|先别打扰|别打扰我|我要睡|我现在要睡|准备睡|先睡了|不想聊|不方便聊/.test(q)
+export const hold=q=>/今天(?:先)?别推荐|先听我吐槽|只想(?:说说|吐槽|倾诉)|别推荐|不要推荐|先别打扰|别打扰我|我要睡|我现在要睡|准备睡|先睡了|想休息|不想聊|不方便聊/.test(q)
 export const skip=q=>hold(q)||/别提|不要提|不要翻|不想|[在很正急点]忙|赶时间|急事|先忙|想休息|[好很太]困|困了|先别|别聊|不用推荐|不推荐|别推|不再拿这页推荐/.test(q)
 const situations=[
   ['收工',/收工|刚下班|下班啦/],['想放松',/想放松|想轻松|想安静|想找点轻松/],
@@ -59,17 +65,20 @@ export function choose(b,{q,ref,proactive=false,previous,reserve}) {
     return hits.length===1 ? card(hits[0],b,true) : null
   }
   if(/[《》]/.test(q)) return null
-  if(previous && /这页|刚才那页|上次那首/.test(q)) return card(pages.find(p=>p.id===previous),b)
-  const named=b.pages.filter(p=>p.title.length>=2 && q.includes(p.title))
-  if(named.length) return named.length===1?card(named[0],b):null
+  if(!b.grant) {
+    if(previous && /这页|刚才那页|上次那首/.test(q)) return card(pages.find(p=>p.id===previous),b)
+    const named=b.pages.filter(p=>p.title.length>=2 && q.includes(p.title))
+    if(named.length) return named.length===1?card(named[0],b):null
+  }
   const relevant=pages.filter(p=>p.tags.some(t=>t.length>=2 && q.includes(t)))
   if(random.test(q)) return card(draw(relevant.length?relevant:pages),b)
   if(!b.grant) return card(draw(relevant),b)
   const scenes=fitting(q)
-  const fittingPages=pages.filter(p=>p.fold && scenes.includes(p.fold.scene))
+  const recent=p=>p.by==='cat' && p.period===b.grant.id && p.created>=b.grant.at
+  const fittingPages=pages.filter(p=>p.fold && scenes.includes(p.fold.scene) && (recent(p) || p.fold.by==='owner'))
   if(fittingPages.length) return surprise(fittingPages)
   if(!scenes.length && /音乐|听歌|电影|视频|歌单|影片|动画|曲子/.test(q))
-    return surprise(relevant.filter(p=>!p.fold))
+    return surprise(relevant.filter(p=>recent(p) && !p.fold))
   return null
 
   function surprise(pool) {

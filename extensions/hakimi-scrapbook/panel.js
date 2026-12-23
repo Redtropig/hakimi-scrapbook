@@ -77,7 +77,7 @@ function disclosure(title,children) {
 function noteRow(card,n,i) {
   const section=node('section','','entry'+(n.type==='rethink'?' rethink':''))
   const type=n.type==='rethink'?'我改主意了':i?'重温':'初记'
-  section.append(node('time',date(n.at)+'　'+type+' · '+credit(n)))
+  section.append(node('time',date(n.at)+'　'+type+' · '+credit(n)+(i<card.priorCount?' · 整理前':'')))
   const correct=btn('改字',()=>{
     const input=field('note','更正批注，保留原日期。改过的原话不再交给模型。',n.text,160)
     input.querySelector('textarea').required=true
@@ -190,6 +190,7 @@ async function refresh() {
     const b=await call('view')
     show(b)
     notice(b.canIsolate?'备份暂存副本损坏或失配，请在册子设置中隔离或恢复。':
+      b.warning?b.warning:
       b.rateWarning?'限频记录不可用，自动候选已暂停。请保全原册，核对备份。':
       b.problem?'记录或备份曾遇到问题，请核对册页并预览备份。':
       b.feedback||(!b.bound?'':!b.enabled?'聊天已暂停，书页仍可在本机整理。':
@@ -284,7 +285,18 @@ function edit(p,revAtOpen=book.rev) {
   }
   const inputs=[title,field('kind','类型',p?.kind||'音乐')]
   if(!p) inputs.push(field('note','第一句感想，可留空','',160))
-  else inputs.push(node('p','更改名称、版本、作者或来源后，这一页只留本地，原折角取消。'))
+  else {
+    if(p.offered || p.gifts?.length || pages().some(x=>x.gifts?.some(g=>g.from===p.id))) {
+      title.children[0].readOnly=true
+      for(const label of extra.children) {
+        const input=label.children[0]
+        if(['source','version'].includes(input?.name)) input.readOnly=true
+      }
+      inputs.push(node('p',p.offered?'这页曾经递出，名称、版本和来源已锁定。新作品请另建一页。':
+        '为保留回礼来处，名称、版本和来源已锁定。请先解除关联或另建一页。'))
+    }
+    inputs.push(node('p','更改名称、版本、作者或来源后，此页仅留本地，取消折角。此前的批注不再自动关联到新追评。'))
+  }
   inputs.push(extra)
   modal(p?'修改这一页':'补收一页',inputs,'保存',(f,rev)=>{
     const data=Object.fromEntries(f)
@@ -375,6 +387,7 @@ function guide() {
 function prefs() {
   const {rev,recall}=book
   const items=[node('p','当前　'+(book.failure?'读取失败':book.mode||'未绑定'))]
+  if(book.warning) items.push(node('p',book.warning))
   if(book.bound) {
     items.push(node('p',!recall?'不会把旧页资料交给模型。':
       '模型最多看到一页的标题、版本、两个心情签'+(book.mode==='原有回忆'?'。':'和一项通用情境。')+

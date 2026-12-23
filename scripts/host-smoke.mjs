@@ -20,7 +20,7 @@ const message=async(q,more={})=>{
   assert.equal(result.replies.length,0)
   return manager.runHook('onBeforeWake',{...wake,recentUserText:q})
 }
-const open=()=>createExtensionManager({extensionsDir:path.dirname(dest),stateDir,quotaSyncFn:async()=>null})
+const open=(root=stateDir)=>createExtensionManager({extensionsDir:path.dirname(dest),stateDir:root,quotaSyncFn:async()=>null})
 let manager=open()
 const command={sessionKey:'qq:private:55005',kind:'private',id:55005,userId:55005,isOwner:true}
 const wake={sessionKey:command.sessionKey,reason:'private',recentUserText:'听歌',unreadCount:1,isOwnerSession:true}
@@ -100,6 +100,10 @@ try {
   assert.deepEqual(await action('view'),resumed,'the first capture must stay deduplicated after replacement')
   // Keep the healthy book even if the staged backup is unreadable.
   const dir=path.join(stateDir,'plugin-sandbox-home',id)
+  // Branch the fixture before fault injection. The intact upgrade and a
+  // recovery from a damaged primary have different permission histories.
+  const intact=path.join(tmp,'healthy')
+  fs.cpSync(dir,path.join(intact,'plugin-sandbox-home',id),{recursive:true})
   const file=name=>path.join(dir,name+'.json')
   const broken=Buffer.from([0xff,0x7b])
   const original=fs.readFileSync(file('book'))
@@ -179,13 +183,28 @@ try {
   assert.deepEqual(fs.readFileSync(file('previous')),unchanged[0])
   assert.deepEqual(fs.readFileSync(file('snapshot')),unchanged[3])
   assert.equal(fs.existsSync(file('rollback')),false)
+  await manager.runCommand('/私藏 推荐',command)
+  await message('验证')
+  const recovered=await action('view')
+  assert.equal(recovered.mode,'推荐')
+  if(upgrading) {
+    // These older albums never had a separate journal. Following loss of the
+    // primary there is no proof of that fact, so automatic selection must wait.
+    assert.ok(recovered.rateWarning || recovered.warning)
+    await message('听歌')
+    await manager.runHook('onAfterReply',{...after,messages:['《微雨》收进册子']})
+    await message('先留一页')
+    await manager.runHook('onAfterReply',{...after,messages:['《微雨》先留着，随缘再分享']})
+    assert.equal((await manager.runHook('onBeforeWake',{...wake,reason:'proactiveCheck',
+      unreadCount:0,recentUserText:''})).extraPrompts.length,0)
+  }
   // A second real extension exercises the host hook aggregator.
   await manager.close()
   const sample=path.join(tmp,'extensions','local-fixture')
   fs.mkdirSync(sample)
   fs.writeFileSync(path.join(sample,'extension.json'),JSON.stringify({id:'local-fixture',name:'演示',version:'1.0.0',api:1,module:'daily',capabilities:[]}))
   fs.writeFileSync(path.join(sample,'index.mjs'),"export default {id:'local-fixture',name:'演示',version:'1.0.0',module:'daily',hooks:{onBeforeWake(c){return c.reason==='proactiveCheck'?{extraPrompt:'鱼缸'.repeat(150)}:{}}}}")
-  manager=open()
+  manager=open(intact)
   await manager.init()
   await manager.runCommand('/私藏 推荐带旧评',command)
   await message('确认')

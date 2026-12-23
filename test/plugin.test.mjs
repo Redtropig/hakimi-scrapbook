@@ -412,16 +412,20 @@ test('旧版无页面编号的去重记录在两分钟内生效，过期后允�
 })
 
 // A valid old-format book at the byte boundary. Use real notes, no padding fields.
-function fullBook(t) {
-  const a=app(t);a.enable();a.action('add',demo);a.legacy()
+function fullBook(t,modern=false) {
+  const a=app(t);a.enable();a.action('add',demo)
+  if(!modern) a.legacy()
   const f=path.join(a.dir,'book.json')
   const b=JSON.parse(fs.readFileSync(f))
   delete b.rollbackRev
-  b.schema=1
-  delete b.last
-  delete b.legacy
-  delete b.pages[0].by
-  b.pages[0].notes=b.pages[0].notes.map(({at,text})=>({at,text}))
+  if(!modern){
+    b.schema=1
+    delete b.last
+    delete b.fresh
+    delete b.legacy
+    delete b.pages[0].by
+    b.pages[0].notes=b.pages[0].notes.map(({at,text})=>({at,text}))
+  }
   for(let i=0;i<70;i++) {
     b.pages.push({...b.pages[0],id:randomUUID(),title:'练习曲'+i,
       notes:Array.from({length:120},()=>({at:b.updated,text:'弦'}))})
@@ -502,4 +506,19 @@ test('抽页允许已支持的来源编号，查询不进入正文，也不放�
   for(const query of [[],{},false,'a'.repeat(81)]) assert.throws(()=>a.action('draw',{query}))
   assert.throws(()=>a.action('add',{title:source}))
   assert.equal(a.view().pages[0].title,'微光')
+})
+test('基础册存满四兆后开启过推荐，仍能恢复最初的快照且保留限频',t=>{
+  const a=fullBook(t,true)
+  a.action('backup')
+  a.action('undo')
+  a.start({args:'推荐'})
+  a.wake('同意')
+  assert.equal(a.view().mode,'推荐')
+  const f=path.join(a.dir,'rhythm.json')
+  const baseline=fs.readFileSync(f)
+  const ticket=a.p.actions.preview.run({payload:{name:'snapshot'}}).ticket
+  const result=a.action('recover',{name:'snapshot',ticket})
+  assert.equal(result.mode,'暂停')
+  assert.equal(result.pages.length,71)
+  assert.deepEqual(fs.readFileSync(f),baseline)
 })

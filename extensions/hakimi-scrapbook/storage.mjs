@@ -46,6 +46,7 @@ function page(p,ids,modern) {
   safeText(p.author,48)
   labels(p.tags)
   check(Array.isArray(p.notes) && p.notes.length<=150)
+  check(p.priorCount===undefined || (modern && Number.isInteger(p.priorCount) && p.priorCount>0 && p.priorCount<=p.notes.length))
   if(!modern) check(!['by','access','opt','period','fold','offered','gifts'].some(k=>k in p))
   check(p.by===undefined || actor(p.by))
   check(p.access===undefined || ['topic','active','local'].includes(p.access))
@@ -91,7 +92,8 @@ function validate(b) {
   if(b.schema===2) check(!b.recall || b.legacy || b.grant)
   if(b.last!==undefined) check(date(b.last.at) && ['收下一页','添一句','添追评','整理','折角','递出','回礼','撤销'].includes(b.last.kind))
   check(b.dismissed===undefined || b.dismissed===true)
-  check(b.metered===undefined || b.metered===true)
+  check(b.fresh===undefined || (b.fresh===true && b.schema===2 && !b.grant))
+  check(b.retryAfter===undefined || (b.schema===2 && date(b.retryAfter)))
   check(Array.isArray(b.pages) && b.pages.length<=2000 && new Set(b.pages.map(p=>p.id)).size===b.pages.length)
   const ids=new Set(b.pages.map(p=>p.id))
   for(const p of b.pages) page(p,ids,b.schema===2)
@@ -239,19 +241,26 @@ export function storage(home) {
     return withRotation(()=>{
       let b=read()
       if(approval) check(approval.rev===(b?.rev??null),'册子刚有变化，请重新验证')
-      let initialize=false
+      let initialJournal
       const grant=d=>{
+        const first=d.schema===1 || d.fresh===true
         approval.apply(d)
-        if(d.grant && !d.metered) {
-          initialize=!inspect(file('rhythm'))
-          d.metered=true
+        if(d.grant) {
+          if(!inspect(file('rhythm'))) {
+            const at=approval.now
+            check(date(at) && date(at+7*day))
+            initialJournal={v:1,book:fingerprint(d,'rhythm'),at,until:first?0:at+7*day,items:[]}
+            if(!first) initialJournal.rebuiltAt=at
+          }
+          delete d.fresh
         }
       }
       // Commit consent first. Interruption here leaves automatic hints OFF.
       function activated(next) {
-        if(initialize) replace('rhythm',JSON.stringify({
-          v:1,book:fingerprint(next,'rhythm'),at:next.grant.at,until:0,items:[]
-        }))
+        if(initialJournal) {
+          check(!inspect(file('rhythm')),'限频记录已变化，请重新核对')
+          replace('rhythm',JSON.stringify(initialJournal))
+        }
         return next
       }
       if(b) {
@@ -265,6 +274,7 @@ export function storage(home) {
         enabled:true,recall:false,pages:[],undo:null,seen:[]}
       if(approval) {
         b.schema=2
+        b.fresh=true
         b.dismissed=true
         grant(b)
       }
@@ -354,9 +364,10 @@ export function storage(home) {
   // This small journal never rotates a book backup and never participates in undo.
   function rhythm(b) {
     const f=inspect(file('rhythm'))
-    check(b.metered && f && f.size<=2048,'限频记录不可用，自动候选已暂停')
+    check(f && f.size<=2048,'限频记录不可用，自动候选已暂停')
     const r=JSON.parse(raw('rhythm'))
     check(r?.v===1 && r.book===fingerprint(b,'rhythm') && date(r.at) && date(r.until))
+    if(r.rebuiltAt!==undefined) check(date(r.rebuiltAt) && r.rebuiltAt<=r.at && r.until>=r.rebuiltAt+7*day)
     check(Array.isArray(r.items) && r.items.length<=7 && r.items.every(x=>digest(x.key) &&
       date(x.at) && x.at<=r.at && x.at+day<=r.until))
     return r
@@ -367,13 +378,15 @@ export function storage(home) {
       if(!b.enabled || !b.grant || !date(now)) return null
       const r=rhythm(b)
       if(now<r.at || now<b.grant.at || inspect(file('rollback'))) return null
-      if(ids && now<r.until) return null
+      if(ids && (now<r.until || now<b.retryAfter)) return null
       const items=r.items.filter(x=>now-x.at<7*day)
       let id=null
       if(ids) {
         if(items.length>=7) return null
         const keys=new Set(items.map(x=>x.key))
-        const marks=new Map(b.pages.map(p=>[p.id,fingerprint(b,[p.title,p.version]
+        const fresh=p=>r.rebuiltAt===undefined || p.created>=r.rebuiltAt ||
+          (p.fold?.by==='owner' && p.fold.at>=r.rebuiltAt)
+        const marks=new Map(b.pages.filter(fresh).map(p=>[p.id,fingerprint(b,[p.title,p.version]
           .map(s=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'')))]))
         id=ids.find(x=>marks.has(x) && !keys.has(marks.get(x)))
         if(!id) return null
@@ -381,13 +394,20 @@ export function storage(home) {
       }
       const until=Math.max(r.until,now+day)
       check(date(until))
-      replace('rhythm',JSON.stringify({v:1,book:r.book,at:now,until,items}))
+      const next={v:1,book:r.book,at:now,until,items}
+      if(r.rebuiltAt!==undefined) next.rebuiltAt=r.rebuiltAt
+      replace('rhythm',JSON.stringify(next))
       return id || true
     })
   }
   return {
     read,bind,belongs:key=>belongs(read(),key),reserve,
-    available:b=>{ try { return !!rhythm(b) } catch { return false } },
+    rhythmState(b,now) {
+      try {
+        const r=rhythm(b)
+        return now<r.rebuiltAt+7*day?'rebuilt':'ok'
+      } catch { return 'unavailable' }
+    },
     // A read-only UI hint. Isolation always rechecks both files under lock.
     hasDamagedStage() {
       ensure()
@@ -414,8 +434,12 @@ export function storage(home) {
       check(s.ticket===ticket,'请重新预览备份')
       const next={...s.data,rev:randomUUID(),updated:Date.now()}
       reduce(next,'pause')
-      // A restored image is never evidence that a previous allowance was unused.
-      if(s.b?.metered && !next.metered && next.schema===2) next.metered=true
+      // Never append metadata to a full snapshot. Only a provably fresh album
+      // can initialize a missing journal without waiting the full cooldown.
+      if(!s.b || (s.b.schema===2 && !s.b.fresh)) {
+        next.schema=2
+        delete next.fresh
+      }
       delete next.rollbackRev
       if(s.b) return commit(s.b,next,{isolate:s.pending,staged:s.staged})
       const data=encode(next)

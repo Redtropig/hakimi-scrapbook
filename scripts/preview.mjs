@@ -65,6 +65,7 @@ const server=http.createServer(async(req,res)=>{
     if(req.url==='/') return send(200,shell,'text/html')
     if(req.url==='/frame.js') return send(200,frame,'text/javascript')
     if(req.url==='/offline') return send(200,demoHTML(),'text/html')
+    if(req.url==='/zoom') return send(200,shell.replace('1040px','520px;zoom:2'),'text/html')
     if(req.url==='/medium') return send(200,shell.replace('1040px','768px'),'text/html')
     if(req.url==='/narrow') return send(200,shell.replace('1040px','360px'),'text/html')
     if(req.url==='/panel') return send(200,html,'text/html')

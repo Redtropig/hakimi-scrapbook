@@ -32,6 +32,8 @@ test('不信任无入站凭证、非本人、引用、转发、触发错位、�
     a=>{a.message('好',{userId:55006});a.wake('好')},
     a=>{a.message('好',{isOwner:false});a.wake('好')},
     a=>{a.message('好',{rawText:'[引用]好'});a.wake('好')},
+    a=>{a.message('好',{rawText:null});a.wake('好')},
+    a=>{a.message('好',{rawText:undefined});a.wake('好')},
     a=>{a.message('好');a.wake('你好')},
     a=>{a.message('好');a.wake('好',{reason:'proactiveCheck'})},
     a=>{a.message('好');a.wake('好',{reason:'adminInterject'})},

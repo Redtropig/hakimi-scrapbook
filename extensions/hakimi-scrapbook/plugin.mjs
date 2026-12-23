@@ -40,7 +40,14 @@ export function createPlugin(home,clock=Date.now) {
   let problem=false
   let recent=null
   let pendingNote=null
-  let proof=null,feedback=null,quietUntil=0
+  let proof=null,feedback=null,quietUntil=0,diskWarning=false
+  function warning(b,state) {
+    if(diskWarning) return '静默设置未能写入，请先停用插件并检查本机存储。'
+    if(state==='rebuilt') return '限频记录已重建，七天内暂停自动候选。仍可直接点名。'
+    if(b?.retryAfter && !b.grant) return '静默写入失败，推荐已关闭。请检查存储，恢复推荐需在私聊重新验证。'
+    if(b?.retryAfter>clock()) return '自动候选暂时静默。'
+    return ''
+  }
   function reset() { gate=null; choice=null; recent=null; pendingNote=null; proof=null }
   function cancel() { reset(); enroll=null }
   function command(c) {
@@ -68,7 +75,8 @@ export function createPlugin(home,clock=Date.now) {
       if(args==='状态') {
         const b=db().read()
         if(!belongs(b,key)) return {handled:true}
-        return reply(status(b)+(b.grant && !db().available(b)?'限频记录异常，自动候选已暂停。':''))
+        const state=b.grant && db().rhythmState(b,clock())
+        return reply(status(b)+warning(b,state)+(state==='unavailable'?'限频记录异常，自动候选已暂停。':''))
       }
       return reply(help)
     } catch {
@@ -80,8 +88,29 @@ export function createPlugin(home,clock=Date.now) {
   function incoming(c) {
     pendingNote=null
     gate=null
-    proof=evidence(c,clock())
+    const now=clock()
+    proof=evidence(c,now)
     if(!proof) reset()
+    // The host may batch the next wake or suppress it altogether. An explicit
+    // request for quiet is effective on authenticated arrival, before batching.
+    if(proof && hold(c.text)) {
+      enroll=null
+      try {
+        const store=db(), b=store.read()
+        if(!b?.grant || !belongs(b,proof.key)) return {}
+        quietUntil=Math.max(quietUntil,now+86_400_000)
+        try {
+          if(store.reserve(b.rev,now,null)) return {}
+        } catch { /* A separate journal may be unwritable while the book is healthy. */ }
+        store.write(b.rev,draft=>{
+          reduce(draft,'recall')
+          draft.retryAfter=Math.max(draft.retryAfter||0,quietUntil)
+        })
+      } catch {
+        diskWarning=true
+        quietUntil=Math.max(quietUntil,now+86_400_000)
+      }
+    }
     return {}
   }
   function wake(c) {
@@ -99,13 +128,13 @@ export function createPlugin(home,clock=Date.now) {
       const request=enroll
       cancel()
       if(request.key!==key || now<request.at || now-request.at>=5*minute) return {}
-      store.bind(key,{...request,apply:b=>authorize(b,request.mode,now)})
+      store.bind(key,{...request,now,apply:b=>authorize(b,request.mode,now)})
       problem=false
       return {}
     }
     const b=store.read()
     if(!b?.enabled || !belongs(b,key)) { reset(); return {} }
-    const reserve=ids=>now<quietUntil ? null : store.reserve(b.rev,now,ids)
+    const reserve=ids=>diskWarning || now<quietUntil ? null : store.reserve(b.rev,now,ids)
     if(active) {
       reset()
       const candidate=choose(b,{q,proactive:true,reserve})
@@ -118,9 +147,6 @@ export function createPlugin(home,clock=Date.now) {
         const hits=match(b.pages,ref)
         if(hits.length===1 && !hits[0].archived) store.write(b.rev,draft=>
           apply(draft,{op:'access',id:hits[0].id,access:'local'},now))
-      } else if(hold(q) && b.grant) {
-        quietUntil=Math.max(quietUntil,now+86_400_000)
-        if(!store.reserve(b.rev,now,null)) problem=true
       }
       return {}
     }
@@ -299,7 +325,10 @@ export function createPlugin(home,clock=Date.now) {
   function view() {
     const store=db(), b=store.read()
     const result={...describe(b),problem}
-    if(b?.grant && !store.available(b)) result.rateWarning=true
+    const state=b?.grant && store.rhythmState(b,clock())
+    const alert=warning(b,state)
+    if(alert) result.warning=alert
+    if(state==='unavailable') result.rateWarning=true
     if(feedback && feedback.rev===b?.rev && clock()-feedback.at<5*minute) result.feedback=feedback.text
     // An inaccessible sidecar must not hide a readable book or offer a repair.
     try { if(b && store.hasDamagedStage()) result.canIsolate=true }
@@ -318,7 +347,7 @@ export function createPlugin(home,clock=Date.now) {
       onAfterReply(c){ try { after(c) } catch { problem=true; reset() } }
     },
     setupGuide:()=>({
-      title:'猫猫的私藏册',summary:'先翻一页虚构手记。'+help+'收到说明后，五分钟内再发一句普通话验证。',
+      title:'猫猫的私藏册',summary:'先翻一页虚构手记。'+help+'收到说明后，五分钟内再发一句普通文字验证。',
       panelAction:'panel',panelTitle:'猫猫的私藏册',panelHeight:750,
       checks:[{id:'local',status:'ok',label:'本机明文存储 · 无需网络或密钥'}]
     }),

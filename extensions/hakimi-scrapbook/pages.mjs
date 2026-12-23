@@ -77,11 +77,16 @@ export function draw(pages) {
 }
 
 export function reference(text) {
-  const items=[...text.matchAll(/《([^《》]{1,72})》\s*([一-龥A-Za-z0-9]{1,10}版)?/gu)]
-  if (items.length!==1) return null
-  const [,title,version]=items[0]
-  const ref={title:safeText(title,72,true)}
-  if (version) ref.version=safeText(version,24)
+  const m=text.match(/^([^《》]*)《([^《》]{1,72})》([^《》]*)$/u)
+  if(!m) return null
+  const before=m[1].trim(),after=m[3].trim()
+  const qualifier=/(?:版|现场|原唱|翻唱|录音室|合唱|混音|重制|伴奏|独奏|完整版|live|cover|remix|acoustic|studio|demo)(?:的)?$/i
+  if(qualifier.test(before)) return null
+  const version=after.match(/^(?:（([^（）]{1,16})）|\(([^()]{1,16})\)|([一-龥A-Za-z0-9]{1,10}版))/u)
+  const tail=after.slice(version?.[0].length||0).trim()
+  if(/^[（(【\[\-—/]|^(?:的)?(?:现场|翻唱|原唱|录音室|合唱|混音|重制|伴奏|独奏|live|cover|remix|acoustic|studio|demo)|^[^，。！？：,!?]{0,20}版/i.test(tail)) return null
+  const ref={title:safeText(m[2],72,true)}
+  if(version) ref.version=safeText(version[1]||version[2]||version[3],16,true)
   return ref
 }
 
@@ -92,7 +97,7 @@ const gift=new RegExp('^把('+work+')回给('+work+')(?:[，,：:]([^《》]+)|[
 const rethink=new RegExp('^(?:给)?('+work+'|这页)(?:我)?(?:改个口|改口|改主意了)[：:，,](.+)$','u')
 const keep=new RegExp('^('+work+')先留着[，,](?:随缘再分享|适合(收工|想放松|想笑|雨天|夜宵)(?:时)?(?:听|看|分享))[。！!]*$','u')
 const offer=new RegExp('^之前留的('+work+')[，,]现在(?:想)?给你(?:听|看)[。！!]*$','u')
-const otherIntent=/改个口|改主意了|回给|先留着|收进册子|压箱底|给这页添一句|现在想给你[听看]/
+const otherIntent=/改个口|改口|改主意了|回给|先留着|收进|收本子|压箱底|添一句|补一笔|补一句|补个感想|先收起来|抽屉|恢复这页|现在想给你[听看]/
 
 function story(text) {
   const g=text.match(gift)
@@ -120,7 +125,7 @@ function sentence(raw) {
   if(/改个口|改口|改主意了|回给|先留着|之前留的/.test(text)) return src ? null : story(text)
   const ref=reference(text)
   if (!ref && /[《》]/.test(text)) return null
-  const line=text.replace(/《[^《》]+》\s*(?:[一-龥A-Za-z0-9]{1,10}版)?/u,'').trim()
+  const line=text.replace(/《[^《》]+》\s*(?:（[^（）]{1,16}）|\([^()]{1,16}\)|[一-龥A-Za-z0-9]{1,10}版)?/u,'').trim()
     .replace(/^[，,。！\s]+/,'').trim()
   const simple=line.replace(/[。！!~～]+$/,'')
   if (/^(?:把)?(?:这页|这首|这部)?(?:先压箱底|压箱底|塞抽屉里别抽它|先收进抽屉|先收起来|放回抽屉)$/.test(simple)) {

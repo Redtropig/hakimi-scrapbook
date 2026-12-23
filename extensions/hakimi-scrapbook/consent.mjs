@@ -9,7 +9,7 @@ export const help='主人 QQ 私聊可选 /私藏 推荐（不带批注）、/�
 export function explain(mode) {
   const detail=mode==='开启'?'只收录。猫猫明确想收的作品和批注在本机明文保存。不提供旧页资料，也不主动选题。':
     '作品与批注在本机明文保存。相关话题可给聊天模型一页标题、版本、最多两个心情签和一个通用情境。'+
-    (mode==='推荐'?'不带批注。':'仅你明确重提同一作品时，可多给一句开启后猫猫新写且未经编辑的短评，最多 60 字，可能包含私人细节。用 /私藏 关闭旧评 撤回。')+
+    (mode==='推荐'?'不带批注。':'仅你用《书名号》明确重提同一作品时，可多给一句本次授权且该页获准后猫猫新写、从未经编辑的短评，最多 60 字，可能包含私人细节。用 /私藏 关闭旧评 撤回。')+
     '仅授权后猫猫新收且明确折角「随缘」的页自动参加已有主动机会，可逐页排除。主动与偶遇共用每 24 小时一次的灵感，主动不带旧评，她可以不说。宿主和模型服务可能保留会话。'
   return detail+'同一主人保留原册重装沿用原选择，恢复备份一律暂停。/私藏 暂停 可撤回。五分钟内单独发一句普通文字验证，再用 /私藏 状态 核对。/私藏 取消 可取消申请。'
 }
@@ -59,7 +59,7 @@ const unsafeInput=/^[\/#>]|[\r\n“”「」『』"]|转发|引用|回复了|照
 export function evidence(c,now) {
   if(!owner(c) || typeof c.text!=='string') return null
   const q=c.text.trim()
-  if(!q || q.length>=300 || unsafeInput.test(q) || (c.rawText!=null && String(c.rawText).trim()!==q)) return null
+  if(!q || q.length>=300 || unsafeInput.test(q) || typeof c.rawText!=='string' || c.rawText.trim()!==q) return null
   return {key:c.sessionKey,at:now,sum:digest(q)}
 }
 export function verified(proof,c,q,now) {

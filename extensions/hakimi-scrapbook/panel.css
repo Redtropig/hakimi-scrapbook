@@ -108,6 +108,7 @@ dialog::backdrop{background:#102539a8}
 dialog h2{font-size:23px;margin-bottom:15px}
 dialog label{display:block;margin:10px 0;font-size:14px}
 dialog input,dialog textarea,dialog select{margin-top:3px}
+dialog input[readonly]{background:#ede9dd;color:var(--quiet);border-style:dashed}
 dialog details[open]{margin-bottom:12px}
 dialog p{margin:12px 0;color:var(--quiet);font-size:14px}
 dialog #fields button{margin:3px;border-color:var(--rule)}
@@ -170,7 +171,7 @@ dialog #fields button{margin:3px;border-color:var(--rule)}
   .actions{flex-wrap:wrap}
   dialog{padding-inline:8px}
 }
-@media(pointer:coarse){
+@media(pointer:coarse),(max-width:455px){
   button,summary,.correct,.entry .smallLink,#tags button,#moods button{min-height:44px}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
