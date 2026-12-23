@@ -18,6 +18,18 @@ function setup(t) {
   return {open,dir:path.join(home,'hakimi-scrapbook'),temp,home}
 }
 const key='qq:private:11001'
+test('第二版能保存有来源的文字，损坏的署名、回指和关系不能写入',async t=>{
+  const {apply}=await import('../extensions/hakimi-scrapbook/book.mjs')
+  const s=setup(t).open(), initial=s.bind(key)
+  const b=s.write(initial.rev,d=>apply(d,{op:'add',title:'夜路',note:'灯亮了'},200,'cat'))
+  assert.equal(s.read().pages[0].notes[0].by,'cat')
+  for(const breakIt of [
+    p=>p.notes[0].by='guest',p=>p.notes.push(p.notes[0]),p=>p.fold={scene:'未核实'},
+    p=>p.notes[0].replyTo=p.notes[0].id,p=>p.gifts=[{from:p.id,reason:'',at:100,by:'cat'}],
+    p=>p.access='maybe',p=>p.notes[0].quote='made-up'
+  ]) assert.throws(()=>s.write(b.rev,d=>breakIt(d.pages[0])))
+  assert.equal(s.read().rev,b.rev)
+})
 test('重开沙箱后按绑定读取，数据文件不附带会话标识或原始事件',t=>{
   const {open,dir}=setup(t)
   const store=open()

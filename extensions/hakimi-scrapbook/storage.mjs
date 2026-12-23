@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { safeText, source, labels } from './pages.mjs'
+import { safeText, source, labels, scenes } from './pages.mjs'
 
 const limit=4*1024*1024
 // v0.1.1 books could already occupy every byte. Only the variable cost of
@@ -34,7 +34,8 @@ function diskIssue(error) {
   }
 }
 const check=(ok,msg='册页损坏或版本不支持，请检查备份')=>{ if (!ok) throw new Error(msg) }
-function page(p) {
+const actor=by=>by==='owner'||by==='cat'
+function page(p,ids,modern) {
   check(p && validId(p.id) && date(p.created) && date(p.lastRead) && typeof p.archived==='boolean')
   check(['音乐','影片','其他'].includes(p.kind))
   check(source(p.source)===p.source)
@@ -43,22 +44,49 @@ function page(p) {
   safeText(p.author,48)
   labels(p.tags)
   check(Array.isArray(p.notes) && p.notes.length<=150)
+  if(!modern) check(!['by','access','opt','period','fold','offered','gifts'].some(k=>k in p))
+  check(p.by===undefined || actor(p.by))
+  check(p.access===undefined || ['topic','active','local'].includes(p.access))
+  check(p.opt===undefined || validId(p.opt))
+  check(p.period===undefined || (validId(p.period) && p.by==='cat'))
+  for(const mark of [p.fold,p.offered]) if(mark!==undefined)
+    check(actor(mark.by) && date(mark.at) && scenes.includes(mark.scene))
+  if(p.gifts!==undefined) {
+    check(Array.isArray(p.gifts) && new Set(p.gifts.map(g=>g.from)).size===p.gifts.length)
+    for(const g of p.gifts) {
+      check(ids.has(g.from) && g.from!==p.id && date(g.at) && actor(g.by))
+      safeText(g.reason,80)
+    }
+  }
+  const notes=new Map()
   for(const n of p.notes) {
     check(date(n.at))
     safeText(n.text,160,true)
+    check(n.edited===undefined || (modern && n.edited===true))
+    if(n.id===undefined) {
+      check(n.by===undefined && n.quote===undefined && n.type===undefined && n.replyTo===undefined)
+      continue
+    }
+    check(modern && validId(n.id) && !notes.has(n.id) && actor(n.by))
+    check(n.type==='note' || (n.type==='rethink' && n.by==='cat'))
+    check(n.quote===undefined || (validId(n.quote) && n.by==='cat' && !n.edited))
+    if(n.replyTo!==undefined) check(notes.has(n.replyTo) && (n.type!=='rethink' || notes.get(n.replyTo).by==='cat'))
+    check(n.linkedBy===undefined || (n.linkedBy==='owner' && n.type==='rethink' && n.replyTo))
+    notes.set(n.id,n)
   }
 }
 function validate(b) {
-  check(b?.schema===1 && validId(b.rev) && validId(b.salt) && digest(b.binding))
+  check([1,2].includes(b?.schema) && validId(b.rev) && validId(b.salt) && digest(b.binding))
   check(b.rollbackRev===undefined || validId(b.rollbackRev))
   check(date(b.updated) && typeof b.enabled==='boolean' && typeof b.recall==='boolean')
   check(Array.isArray(b.pages) && b.pages.length<=2000 && new Set(b.pages.map(p=>p.id)).size===b.pages.length)
-  b.pages.forEach(page)
+  const ids=new Set(b.pages.map(p=>p.id))
+  for(const p of b.pages) page(p,ids,b.schema===2)
   if (b.undo!==null) {
     check(validId(b.undo?.id))
     check(b.undo.chatKey===undefined || digest(b.undo.chatKey))
     if (b.undo.before!==null) {
-      page(b.undo.before)
+      page(b.undo.before,ids,b.schema===2)
       check(b.undo.before.id===b.undo.id)
     }
   }
