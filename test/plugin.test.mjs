@@ -175,6 +175,49 @@ test('从面板改正一条错字可撤销，不影响原有落笔时间',t=>{
 
 const titleBubble='《海边的树》收进册子，贴个初夏。'
 const noteBubble='批注：低音像脚下的潮声。'
+function splitAtFault(t,a,name='previous') {
+  const rename=fs.renameSync
+  const failure=t.mock.method(fs,'renameSync',(src,dst)=>{
+    if(dst===path.join(a.dir,name+'.json')) throw new Error('simulated rename failure')
+    rename(src,dst)
+  })
+  a.chat('听歌',titleBubble)
+  failure.mock.restore()
+  assert.ok(a.view().problem)
+}
+test('收藏已提交但备份切换暂时失败，仍可接紧邻的批注并整体撤销',t=>{
+  for(const existing of [true,false]) {
+    const a=app(t);a.enable()
+    if(existing) a.action('add',{title:'海边的树',note:'初见'})
+    const before=a.view().pages
+    splitAtFault(t,a)
+    assert.equal(a.view().pages.length,1)
+    if(existing) a.p.actions.preview.run({payload:{name:'previous'}})
+    a.advance(5000)
+    a.send(noteBubble)
+    a.send(noteBubble)
+    const notes=a.view().pages[0].notes.map(n=>n.text)
+    assert.deepEqual(notes,existing?['初见','低音像脚下的潮声。']:['低音像脚下的潮声。'])
+    assert.deepEqual(a.action('undo').pages,before)
+  }
+})
+test('备份故障不放宽五秒、身份、会话和版本限制，收藏未提交时不补记',t=>{
+  const first=app(t);first.enable()
+  first.action('add',{title:'海边的树'})
+  splitAtFault(t,first,'book')
+  first.send(noteBubble)
+  assert.equal(first.view().pages[0].notes.length,0)
+  for(const interrupt of [
+    a=>a.advance(5001),a=>a.wake('新的话题'),a=>a.wake('路过',{sessionKey:'qq:group:22002',isOwnerSession:false}),
+    a=>a.send(noteBubble,{triggerUserId:'22002'}),a=>a.send('嗯'),a=>a.action('recall',{value:true})
+  ]){
+    const a=app(t);a.enable()
+    splitAtFault(t,a)
+    interrupt(a)
+    a.send(noteBubble)
+    assert.equal(a.view().pages[0].notes.length,0)
+  }
+})
 test('同一次回调里的两条气泡能得到一页完整手记',t=>{
   const a=app(t);a.enable()
   a.wake('听歌')

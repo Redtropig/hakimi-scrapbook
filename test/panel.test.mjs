@@ -21,7 +21,10 @@ async function panel() {
   const context={document:{getElementById:$,createElement:element,body:element()},
     window:{parent:{postMessage:m=>out.push(m)},addEventListener:(k,f)=>handlers[k]=f},
     ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout(){},
-    FormData:class extends Map{constructor(){super($('fields').children.map(el=>[el.children[0].name,el.children[0].value]))}}}
+    FormData:class extends Map{constructor(){
+      const controls=$('fields').children.map(el=>el.children[0]).filter(input=>input?.name)
+      super(controls.map(input=>[input.name,input.value]))
+    }}}
   vm.runInNewContext(script,context)
   async function deliver(result,ok=true) {
     const m=out.shift()
@@ -71,6 +74,23 @@ test('迟到的预览不能替换新弹窗，也不能重新打开已关闭的�
     assert.equal($('popup').open,open)
     if(open) assert.equal($('dialogTitle').textContent,'修改这一页')
   }
+})
+test('原册损坏时也能预览健康快照，确认前提示单独保全中断副本',async()=>{
+  const {$,out,deliver}=await panel()
+  $('refresh').onclick()
+  await deliver(null,false)
+  $('prefs').onclick()
+  $('fields').children.find(btn=>btn.textContent==='查看手动快照').onclick()
+  await deliver({at:123,count:1,ticket:'checked',pending:true})
+  assert.ok($('fields').children.some(p=>p.textContent.includes('中断副本')))
+  assert.equal(out.length,0)
+  $('confirm').onclick()
+  const request=out[0].payload
+  assert.equal(request.op,'recover')
+  assert.equal(request.name,'snapshot')
+  assert.equal(request.ticket,'checked')
+  await deliver({...initial,enabled:false})
+  assert.match($('status').textContent,/暂停/)
 })
 test('面板可搜索兼容字符，未抽到作品时不给成功提示',async()=>{
   const {$,out,deliver}=await panel()
