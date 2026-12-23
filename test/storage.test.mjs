@@ -340,3 +340,116 @@ test('保全暂存册后意外退出，重试仍核对绑定，禁止把残存�
   fs.renameSync(file('before'),file('previous'))
   assert.equal(s.restore('previous',s.preview('previous').ticket).enabled,false)
 })
+
+function brokenStage(t,bytes=Buffer.from([0xff,0x7b,0x00])) {
+  const env=threeVersions(t)
+  const file=n=>path.join(env.dir,n+'.json')
+  const read=n=>fs.readFileSync(file(n))
+  fs.writeFileSync(file('rollback'),bytes)
+  return {...env,file,read,bytes}
+}
+test('健康原册旁的损坏暂存册只在确认恢复时移走，原册仍可回退',t=>{
+  for(const bytes of [Buffer.from('{'),Buffer.from('{"schema":1}'),Buffer.alloc(4*1024*1024+71)]) {
+    for(const name of ['snapshot','previous']) {
+      const {s,open,file,read,current}=brokenStage(t,bytes)
+      const original=read('book'), source=read(name)
+      for(const op of [()=>s.bind(key),()=>s.backup(current.rev),()=>s.write(current.rev,b=>{b.enabled=false})]) {
+        assert.throws(op)
+      }
+      const preview=open().preview(name)
+      assert.equal(preview.pending,true)
+      assert.equal(preview.canIsolate,true)
+      assert.deepEqual(read('book'),original)
+      assert.deepEqual(read('rollback'),bytes)
+      assert.deepEqual(read(name),source)
+      assert.equal(fs.existsSync(file('interrupted')),false)
+      const b=open().restore(name,preview.ticket)
+      assert.equal(b.enabled,false)
+      assert.equal(b.recall,false)
+      assert.equal(b.binding,current.binding)
+      assert.deepEqual(read('interrupted'),bytes)
+      assert.deepEqual(read('previous'),original)
+      assert.equal(fs.existsSync(file('rollback')),false)
+      assert.equal(fs.existsSync(file('damaged')),false)
+      assert.throws(()=>s.restore(name,preview.ticket))
+      const resumed=s.bind(key)
+      assert.deepEqual(read('previous'),original)
+      assert.ok(s.write(resumed.rev,x=>{x.recall=true}).recall)
+      assert.deepEqual(read('interrupted'),bytes)
+    }
+  }
+})
+test('首次写入没有旧备份也能单独隔离，保留当前册的原始字节和开关',t=>{
+  for(const first of [true,false]) {
+    const {s,open,read,file,bytes}=brokenStage(t)
+    if(first) for(const name of ['snapshot','previous']) fs.unlinkSync(file(name))
+    const names=first?['book']:['book','previous','snapshot']
+    const prior=names.map(read)
+    const info=s.preview('current')
+    assert.ok(info.ticket)
+    assert.equal(info.count,0)
+    assert.deepEqual(read('rollback'),bytes)
+    assert.throws(()=>s.restore('current',info.ticket))
+    assert.throws(()=>s.isolate('invalid'))
+    const kept=open().isolate(info.ticket)
+    assert.deepEqual(kept,JSON.parse(prior[0]))
+    assert.deepEqual(names.map(read),prior)
+    assert.deepEqual(read('interrupted'),bytes)
+    assert.throws(()=>s.isolate(info.ticket))
+    if(first) for(const name of ['snapshot','previous']) assert.equal(fs.existsSync(file(name)),false)
+    assert.equal(s.write(kept.rev,b=>{b.enabled=false}).enabled,false)
+  }
+})
+test('隔离和恢复的确认不能互换，文件变化、跨册或目标已占用时不覆盖',t=>{
+  for(const op of ['isolate','restore']) for(const changed of ['book','rollback','interrupted','ticket','valid']) {
+    const {s,read,file}=brokenStage(t)
+    const keep=s.preview('current'), restore=s.preview('snapshot')
+    if(changed==='book'||changed==='rollback') fs.appendFileSync(file(changed),' ')
+    if(changed==='interrupted') fs.writeFileSync(file('interrupted'),'old')
+    if(changed==='valid') fs.copyFileSync(file('previous'),file('rollback'))
+    const before=['book','previous','rollback','snapshot'].map(read)
+    if(op==='isolate') assert.throws(()=>s.isolate(changed==='ticket'?restore.ticket:keep.ticket))
+    else assert.throws(()=>s.restore('snapshot',changed==='ticket'?keep.ticket:restore.ticket))
+    assert.deepEqual(['book','previous','rollback','snapshot'].map(read),before)
+    if(changed==='interrupted') assert.equal(read('interrupted').toString(),'old')
+    else assert.equal(fs.existsSync(file('interrupted')),false)
+  }
+  const {s,file}=brokenStage(t)
+  const foreign=setup(t).open().bind('qq:private:22002')
+  fs.writeFileSync(file('snapshot'),JSON.stringify(foreign))
+  assert.throws(()=>s.preview('snapshot'),/跨册/)
+})
+test('正常轮换、无关的有效暂存册、不可读原册和非普通文件均不可单独隔离',t=>{
+  for(const which of ['none','previous','snapshot','invalidBook','directory']) {
+    const {s,file,read}=brokenStage(t)
+    if(which==='invalidBook') fs.writeFileSync(file('book'),'{')
+    else if(which==='none'||which==='directory') {
+      fs.unlinkSync(file('rollback'))
+      if(which==='directory') fs.mkdirSync(file('rollback'))
+    } else fs.copyFileSync(file(which),file('rollback'))
+    assert.throws(()=>s.preview('current'))
+    assert.throws(()=>s.isolate('invented'))
+    assert.equal(fs.existsSync(file('interrupted')),false)
+    if(which==='directory') assert.throws(()=>s.preview('snapshot'),/存储位置/)
+    if(which==='previous'||which==='snapshot') assert.deepEqual(read('rollback'),read(which))
+  }
+})
+test('隔离或恢复期间改名失败，原册、暂存原件和原回退版仍在',t=>{
+  for(const target of ['interrupted','rollback','book','previous']) {
+    const {s,dir,open,read,file,bytes}=brokenStage(t)
+    const original=read('book'), prior=read('previous')
+    const {ticket}=s.preview('snapshot')
+    const fault=failRename(t,dir,target)
+    assert.throws(()=>s.restore('snapshot',ticket))
+    fault.mock.restore()
+    assert.deepEqual(read('previous'),prior)
+    assert.deepEqual(read(target==='interrupted'?'rollback':'interrupted'),bytes)
+    if(target!=='previous') assert.deepEqual(read('book'),original)
+    else assert.equal(open().read().enabled,false)
+    const retry=open().preview('snapshot')
+    if(target!=='previous') assert.equal(open().restore('snapshot',retry.ticket).enabled,false)
+    assert.deepEqual(read('interrupted'),bytes)
+    assert.deepEqual(read('previous'),original)
+    assert.equal(fs.existsSync(file('rollback')),false)
+  }
+})

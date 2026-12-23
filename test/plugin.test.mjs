@@ -175,6 +175,44 @@ test('从面板改正一条错字可撤销，不影响原有落笔时间',t=>{
 
 const titleBubble='《海边的树》收进册子，贴个初夏。'
 const noteBubble='批注：低音像脚下的潮声。'
+test('只有损坏暂存册提示隔离，隔离不改书页、撤销或回忆，不接旧批注',t=>{
+  const a=app(t);a.enable()
+  a.action('recall',{value:true})
+  a.chat('听歌',titleBubble)
+  const original=a.view()
+  assert.ok(!original.canIsolate)
+  const file=path.join(a.dir,'rollback.json')
+  fs.writeFileSync(file,'{')
+  assert.equal(a.view().canIsolate,true)
+  const peek=a.p.actions.preview.run({payload:{name:'current'}})
+  assert.equal(peek.count,1)
+  assert.throws(()=>a.action('isolate',{ticket:'bad'}))
+  assert.equal(fs.readFileSync(file,'utf8'),'{')
+  const result=a.action('isolate',{ticket:peek.ticket})
+  assert.equal(result.rev,original.rev)
+  assert.ok(result.enabled && result.recall && result.canUndo)
+  a.send(noteBubble)
+  assert.deepEqual(a.view(),original)
+  assert.equal(a.action('undo').pages.length,0)
+})
+test('备份仍无法切换时放弃分条批注，恢复后不重放、不缓存聊天',t=>{
+  const a=app(t);a.enable()
+  const rename=fs.renameSync
+  const fault=t.mock.method(fs,'renameSync',(src,dst)=>{
+    if(dst===path.join(a.dir,'previous.json')) throw new Error('simulated busy disk')
+    return rename(src,dst)
+  })
+  a.chat('听歌',titleBubble)
+  a.send(noteBubble)
+  fault.mock.restore()
+  assert.equal(a.view().problem,true)
+  a.p.actions.preview.run({payload:{name:'previous'}})
+  a.send(noteBubble)
+  assert.equal(a.view().pages[0].notes.length,0)
+  for(const name of fs.readdirSync(a.dir)) {
+    assert.doesNotMatch(fs.readFileSync(path.join(a.dir,name),'utf8'),/低音像脚下的潮声/)
+  }
+})
 function splitAtFault(t,a,name='previous') {
   const rename=fs.renameSync
   const failure=t.mock.method(fs,'renameSync',(src,dst)=>{
