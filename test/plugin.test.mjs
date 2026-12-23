@@ -1,0 +1,171 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+const api=await import('../extensions/hakimi-scrapbook/plugin.mjs').catch(e=>{
+  if(e.code!=='ERR_MODULE_NOT_FOUND') throw e
+  return {}
+})
+
+const key='qq:private:11001'
+const owner={sessionKey:key,isOwner:true,userId:11001,kind:'private'}
+const awake={sessionKey:key,isOwnerSession:true,recentUserText:'听歌',reason:'private'}
+const sent={sessionKey:key,triggerIsOwner:true,triggerUserId:'11001'}
+function app(t) {
+  assert.equal(typeof api.createPlugin,'function','必须提供插件入口')
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'scrapbook-hooks-'))
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}))
+  const home=path.join(temp,'plugin-sandbox-home')
+  fs.mkdirSync(home)
+  let time=Date.now()
+  const p=api.createPlugin(home,()=>time)
+  const view=()=>p.actions.view.run({})
+  const action=(op,data={})=>p.actions.change.run({payload:{op,rev:view().rev,...data}})
+  const start=(opts={})=>p.commands['/私藏']({...owner,args:'开启',...opts})
+  const wake=(q,more={})=>p.hooks.onBeforeWake({...awake,recentUserText:q,...more})
+  const send=(s,more={})=>p.hooks.onAfterReply({...sent,messages:[s],...more})
+  function enable() { start(); wake('你好') }
+  function chat(q,r) { const hint=wake(q); send(r); return hint }
+  return {view,action,start,wake,send,enable,chat,p,advance:ms=>{time+=ms}}
+}
+const demo={title:'松涛',author:'晚风',version:'录音室版',kind:'音乐',tags:['海边'],note:'我喜欢开场的短笛。'}
+test('仅主人 QQ 私聊可绑定，需要明确指令及后续主人唤醒双重确认',t=>{
+  const a=app(t)
+  a.wake('听歌')
+  assert.equal(a.view().bound,false)
+  for(const opts of [{kind:'group'},{sessionKey:'private:11001'},{userId:0},{isOwner:false},{sessionKey:'wechat:private:11001'}]){
+    a.start(opts)
+    a.wake('好')
+    assert.equal(a.view().bound,false)
+  }
+  a.start()
+  a.wake('好',{isOwnerSession:false})
+  assert.equal(a.view().bound,false)
+  a.enable()
+  assert.equal(a.view().bound,true)
+  assert.equal(a.view().recall,false)
+  a.start({sessionKey:'qq:private:22002',userId:22002})
+  a.wake('看歌',{sessionKey:'qq:private:22002'})
+  assert.deepEqual(a.wake('抽一页',{sessionKey:'qq:private:22002'}),{})
+})
+test('只有主人唤醒后可接收匹配的回复，超时、复用和错误来源不写入',t=>{
+  const a=app(t);a.enable()
+  for(const x of [{triggerIsOwner:false},{triggerIsOwner:undefined},{triggerUserId:'55005'},{sessionKey:'qq:group:11001'}]){
+    a.wake('听歌');a.send('《潮汐》收进册子',x)
+  }
+  a.wake('看电影');a.advance(601000);a.send('《变奏》收进册子')
+  assert.equal(a.view().pages.length,0)
+  a.chat('要听《潮汐》吗','收进册子，贴个散步')
+  a.send('《别的》收本子里')
+  assert.deepEqual(a.view().pages.map(p=>p.title),['潮汐'])
+  assert.deepEqual(a.view().pages[0].tags,['散步'])
+  a.wake('听歌')
+  a.wake('你好',{isOwnerSession:false})
+  a.send('《错过》收本子里')
+  assert.equal(a.view().pages.length,1)
+})
+test('追加不覆盖初见，重放去重，归档、撤销、编辑均能恢复',t=>{
+  const a=app(t);a.enable()
+  a.chat('听歌','《风铃》收进册子，贴个轻快。批注：第一句真巧')
+  a.chat('听歌','《风铃》收进册子，贴个轻快。批注：第一句真巧')
+  a.chat('再听《风铃》','给这页添一句：结尾也很巧')
+  const [item]=a.view().pages
+  assert.deepEqual(item.notes.map(n=>n.text),['第一句真巧','结尾也很巧'])
+  a.chat('《风铃》','先压箱底')
+  assert.ok(a.view().pages[0].archived)
+  a.action('undo')
+  assert.equal(a.view().pages[0].archived,false)
+  a.action('edit',{id:item.id,title:'铃铛',source:'https://music.163.com/song?id=24',tags:[]})
+  assert.equal(a.view().pages[0].source,'NCM:24')
+  a.action('undo')
+  assert.equal(a.view().pages[0].title,'风铃')
+})
+test('卡片回忆需独立授权，只带一个标题，不带批注、来源、作者或归档页',t=>{
+  const a=app(t);a.enable()
+  a.action('add',demo)
+  assert.doesNotMatch(JSON.stringify(a.wake('翻翻私藏 海边')),/松涛/)
+  a.action('recall',{value:true})
+  const peek=a.wake('翻翻私藏 海边')
+  assert.match(peek.extraPrompt,/松涛/)
+  assert.doesNotMatch(peek.extraPrompt,/短笛|晚风/)
+  for(const x of [{sessionKey:'qq:group:11001'},{sessionKey:'bili-roam'},{isOwnerSession:false},{sessionKey:'qq:private:99009'}]){
+    assert.deepEqual(a.wake('翻翻私藏 海边',x),{})
+  }
+  a.action('archive',{id:a.view().pages[0].id})
+  assert.doesNotMatch(JSON.stringify(a.wake('翻翻私藏 海边')),/松涛/)
+  assert.equal(a.action('draw').selected,undefined)
+})
+test('两版冲突不自动写，下一次普通唤醒才提示，二选一能精确落笔',t=>{
+  const a=app(t);a.enable();a.action('recall',{value:true})
+  a.action('add',demo)
+  a.action('add',{...demo,version:'现场版',note:''})
+  a.chat('最近又听到《松涛》','给这页添一句：喜欢这个间奏')
+  assert.equal(a.view().pages.flatMap(p=>p.notes).length,1)
+  const h=a.wake('刚才的呢')
+  assert.match(h.extraPrompt,/现场版/)
+  a.send('后者')
+  assert.equal(a.view().pages.find(p=>p.version==='现场版').notes[0].text,'喜欢这个间奏')
+})
+test('备份可预览，恢复须确认，暂停时拒绝写入，重新开启不自动恢复回忆',t=>{
+  const a=app(t);a.enable()
+  a.action('add',demo)
+  a.action('recall',{value:true})
+  a.action('backup')
+  const peek=a.p.actions.preview.run({payload:{name:'snapshot'}})
+  a.action('add',{title:'牧歌'})
+  assert.throws(()=>a.action('recover',{name:'snapshot',ticket:peek.ticket}))
+  const fresh=a.p.actions.preview.run({payload:{name:'snapshot'}})
+  a.action('recover',{name:'snapshot',ticket:fresh.ticket})
+  a.chat('听歌','《别处》收本子里')
+  assert.equal(a.view().enabled,false)
+  a.enable()
+  assert.equal(a.view().pages.length,1)
+  assert.equal(a.view().recall,false)
+})
+test('页面身份冲突或危险链接不能偷偷改掉原卡片',t=>{
+  const a=app(t);a.enable()
+  a.action('add',demo)
+  const id=a.view().pages[0].id
+  assert.throws(()=>a.action('edit',{id,source:'file:///tmp/note'}))
+  assert.throws(()=>a.action('add',demo))
+  assert.throws(()=>a.action('add',{title:'<svg onload="bad">'}))
+  assert.throws(()=>a.action('edit',{id,title:'其他',rev:'old'}))
+  assert.equal(a.view().pages[0].title,'松涛')
+})
+
+test('在同一对话中刚翻出的页可接着写，超时或换话题不串页',t=>{
+  const a=app(t);a.enable();a.action('add',demo);a.action('recall',{value:true})
+  a.chat('翻翻私藏 海边','开头的笛子很好听')
+  a.chat('这页有什么新感受','给这页添一句：中间的贝斯好低')
+  assert.equal(a.view().pages[0].notes.length,2)
+  a.advance(601000)
+  a.chat('刚才那页','给这页添一句：可能是别的歌')
+  assert.equal(a.view().pages[0].notes.length,2)
+})
+test('同一首歌的新版本没有明确指名时不改变旧页，含未公开提示的多条发言全部跳过',t=>{
+  const a=app(t);a.enable()
+  a.wake('听歌')
+  a.send('',{messages:['这是个没有发过的小样','《云帆》收进册子']})
+  assert.equal(a.view().pages.length,0)
+  a.wake('听歌')
+  a.send('',{messages:['《纸船》和《沙丘》','收进册子']})
+  assert.equal(a.view().pages.length,0)
+})
+test('新版本的自述不会被本轮的原版提示覆盖，归档不经澄清泄露',t=>{
+  const a=app(t);a.enable();a.action('add',demo);a.action('recall',{value:true})
+  a.chat('《松涛》','《松涛》现场版，收进册子')
+  assert.equal(a.view().pages.length,2)
+  const id=a.view().pages.find(p=>p.version==='现场版').id
+  a.action('archive',{id})
+  a.chat('《松涛》','《松涛》补一笔：喜欢琶音')
+  assert.doesNotMatch(JSON.stringify(a.wake('继续')),/现场版/)
+})
+test('从面板改正一条错字可撤销，不影响原有落笔时间',t=>{
+  const a=app(t);a.enable()
+  const item=a.action('add',demo).pages[0]
+  const next=a.action('correct',{id:item.id,index:0,note:'开头的长笛。'})
+  assert.equal(next.pages[0].notes[0].text,'开头的长笛。')
+  assert.equal(next.pages[0].notes[0].at,item.notes[0].at)
+  assert.equal(a.action('undo').pages[0].notes[0].text,demo.note)
+})

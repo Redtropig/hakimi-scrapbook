@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>猫爪书签</title>
+<rect width="128" height="128" rx="26" fill="#213754"/>
+<path d="M21 26q24-8 43 4q19-12 43-4v71q-24-7-43 5q-19-12-43-5z" fill="#fff9e8"/>
+<path d="M64 30v72" stroke="#cabfa7" stroke-width="2"/>
+<path d="M39 17h48v72L63 76 39 89z" fill="#edb565"/>
+<g fill="#213754" transform="translate(32 23) scale(1.5) rotate(-12 20 20)"><ellipse cx="11" cy="17" rx="2.4" ry="3.3"/>
+<ellipse cx="17" cy="13" rx="2.4" ry="3.5"/><ellipse cx="24" cy="13" rx="2.4" ry="3.5"/>
+<ellipse cx="29" cy="18" rx="2.4" ry="3.3"/><path d="M13 23q8-11 14 0q4 8-6 5q-12 3-8-5"/></g>
+</svg>

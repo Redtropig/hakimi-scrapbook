@@ -1,0 +1,69 @@
+// Real extension worker, isolated roots, synthetic QQ fixtures. Never start the live bridge.
+import {pathToFileURL} from 'node:url'
+import path from 'node:path'
+import fs from 'node:fs'
+import os from 'node:os'
+import assert from 'node:assert/strict'
+if(!process.argv[2]) throw Error('Provide the AGY extension host source directory')
+const entry=path.resolve(process.argv[2],'src/extensions-loader.js')
+const {createExtensionManager}=await import(pathToFileURL(entry))
+const id='hakimi-scrapbook'
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'host-smoke-'))
+const dest=path.join(tmp,'extensions',id)
+const stateDir=path.join(tmp,'state')
+fs.mkdirSync(stateDir)
+fs.cpSync(path.resolve('extensions',id),dest,{recursive:true})
+const open=()=>createExtensionManager({extensionsDir:path.dirname(dest),stateDir,quotaSyncFn:async()=>null})
+let manager=open()
+const command={sessionKey:'qq:private:55005',kind:'private',id:55005,userId:55005,isOwner:true}
+const wake={sessionKey:command.sessionKey,reason:'private',recentUserText:'听歌',unreadCount:1,isOwnerSession:true}
+const after={sessionKey:command.sessionKey,triggerUserId:'55005',triggerIsOwner:true,messages:['《空港》收进册子，贴个清晨。批注：弦乐还有回声']}
+async function action(name,payload={}) {
+  const r=await manager.runAction(id,name,payload)
+  assert.ok(r.ok,r.error)
+  return r.result
+}
+const active=setInterval(()=>{},2000)
+try {
+  await manager.init()
+  const ext=manager.list().find(e=>e.id===id)
+  assert.ok(ext && !ext.loadFailed,'must load with the real worker')
+  const html=(await action('panel')).html
+  assert.ok(html && Buffer.byteLength(html)<512*1024)
+  assert.equal((await action('view')).bound,false)
+  await manager.testCommand(id,'/私藏 开启',{sessionKey:command.sessionKey,userId:'0'})
+  await manager.runHook('onBeforeWake',wake)
+  assert.equal((await action('view')).bound,false)
+  const c=await manager.runCommand('/私藏 开启',command)
+  assert.ok(c.handled && c.reply)
+  await manager.runHook('onBeforeWake',wake)
+  await manager.runHook('onAfterReply',after)
+  const saved=await action('view')
+  assert.equal(saved.pages.length,1)
+  assert.equal(saved.pages[0].notes[0].text,'弦乐还有回声')
+  assert.ok(fs.existsSync(path.join(stateDir,'plugin-sandbox-home',id,'book.json')))
+  await action('change',{op:'recall',rev:saved.rev,value:true})
+  const query={...wake,recentUserText:'翻翻私藏 清晨'}
+  const h=await manager.runHook('onBeforeWake',query)
+  assert.match(h.extraPrompts[0].text,/空港/)
+  assert.doesNotMatch(h.extraPrompts[0].text,/弦乐/)
+  const group=await manager.runHook('onBeforeWake',{...query,sessionKey:'qq:group:55005'})
+  assert.equal(group.extraPrompts.length,0)
+  await manager.close()
+  fs.renameSync(dest,path.join(tmp,'old'))
+  fs.cpSync(path.resolve('extensions',id),dest,{recursive:true})
+  manager=open()
+  await manager.init()
+  const resumed=await action('view')
+  assert.equal(resumed.pages[0].title,'空港')
+  assert.equal(resumed.recall,true)
+  await manager.runCommand('/私藏 暂停',command)
+  assert.equal((await action('view')).enabled,false)
+  console.log('PASS · isolated host, panel, enrollment, capture, recall, scope, package replacement, pause')
+} finally {
+  clearInterval(active)
+  await manager.close()
+  if(path.dirname(tmp)===path.resolve(os.tmpdir()) && path.basename(tmp).startsWith('host-smoke-')) {
+    fs.rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:100})
+  }
+}
