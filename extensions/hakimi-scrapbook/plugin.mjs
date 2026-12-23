@@ -308,9 +308,9 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.6',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.2.0',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
-    description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
+    description:'上个月还嫌前奏太长，今天她却给那段写了追评。和猫猫留一本音乐与影片手账，也许哪天，她会挑个好时候把那一页递给你。主人 QQ 私聊 · 本地保存。',
     commands:{'/私藏':command},
     hooks:{
       onMessage:incoming,
@@ -318,7 +318,7 @@ export function createPlugin(home,clock=Date.now) {
       onAfterReply(c){ try { after(c) } catch { problem=true; reset() } }
     },
     setupGuide:()=>({
-      title:'猫猫的私藏册',summary:'先在主人 QQ 私聊发送 /私藏 开启，再说一句普通的话。面板可试阅虚构样本。聊天回忆默认关闭。',
+      title:'猫猫的私藏册',summary:'先翻一页虚构手记。'+help+'收到说明后，五分钟内再发一句普通话验证。',
       panelAction:'panel',panelTitle:'猫猫的私藏册',panelHeight:750,
       checks:[{id:'local',status:'ok',label:'本机明文存储 · 无需网络或密钥'}]
     }),

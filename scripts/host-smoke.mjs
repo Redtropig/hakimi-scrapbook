@@ -14,6 +14,12 @@ const stateDir=path.join(tmp,'state')
 fs.mkdirSync(stateDir)
 // An optional earlier package exercises an in-place upgrade using synthetic data.
 fs.cpSync(process.argv[3]?path.resolve(process.argv[3]):path.resolve('extensions',id),dest,{recursive:true})
+const upgrading=JSON.parse(fs.readFileSync(path.join(dest,'extension.json'))).version.startsWith('0.1.')
+const message=async(q,more={})=>{
+  const result=await manager.runHook('onMessage',{...command,text:q,rawText:q,...more})
+  assert.equal(result.replies.length,0)
+  return manager.runHook('onBeforeWake',{...wake,recentUserText:q})
+}
 const open=()=>createExtensionManager({extensionsDir:path.dirname(dest),stateDir,quotaSyncFn:async()=>null})
 let manager=open()
 const command={sessionKey:'qq:private:55005',kind:'private',id:55005,userId:55005,isOwner:true}
@@ -35,30 +41,41 @@ try {
   await manager.testCommand(id,'/私藏 开启',{sessionKey:command.sessionKey,userId:'0'})
   await manager.runHook('onBeforeWake',wake)
   assert.equal((await action('view')).bound,false)
-  const c=await manager.runCommand('/私藏 开启',command)
+  const c=await manager.runCommand(upgrading?'/私藏 开启':'/私藏 推荐',command)
   assert.ok(c.handled && c.reply)
-  await manager.runHook('onBeforeWake',wake)
+  if(!upgrading) {
+    await manager.runHook('onBeforeWake',wake)
+    assert.equal((await action('view')).bound,false)
+  }
+  await message('验证一下')
+  if(!upgrading) {
+    await manager.runHook('onAfterReply',after)
+    assert.equal((await action('view')).pages.length,0)
+  }
+  await message('听歌')
   await manager.runHook('onAfterReply',after)
   const saved=await action('view')
   assert.equal(saved.pages.length,1)
   assert.equal(saved.pages[0].notes[0].text,'弦乐还有回声')
   assert.ok(fs.existsSync(path.join(stateDir,'plugin-sandbox-home',id,'book.json')))
-  await manager.runHook('onBeforeWake',wake)
+  await message('听歌')
   await manager.runHook('onAfterReply',{...after,messages:['《飞花》收进册子，贴个春天。']})
   await manager.runHook('onAfterReply',{...after,messages:['批注：像笛子合奏。']})
   const split=await action('view')
   assert.deepEqual(split.pages.map(p=>p.notes[0]?.text),['弦乐还有回声','像笛子合奏。'])
   const undone=await action('change',{op:'undo',rev:split.rev})
   assert.equal(undone.pages.length,1)
-  await action('change',{op:'recall',rev:undone.rev,value:true})
+  if(upgrading) await action('change',{op:'recall',rev:undone.rev,value:true})
   const query={...wake,recentUserText:'翻翻私藏 清晨'}
-  const h=await manager.runHook('onBeforeWake',query)
+  const h=await message(query.recentUserText)
   assert.match(h.extraPrompts[0].text,/空港/)
   assert.doesNotMatch(h.extraPrompts[0].text,/弦乐/)
   const group=await manager.runHook('onBeforeWake',{...query,sessionKey:'qq:group:55005'})
   assert.equal(group.extraPrompts.length,0)
   const activeBook=await action('view')
   assert.equal(activeBook.problem,false)
+  const originalFile=path.join(stateDir,'plugin-sandbox-home',id,'book.json')
+  const baseline=fs.readFileSync(originalFile)
   await manager.close()
   fs.renameSync(dest,path.join(tmp,'old'))
   fs.cpSync(path.resolve('extensions',id),dest,{recursive:true})
@@ -67,8 +84,18 @@ try {
   const resumed=await action('view')
   assert.equal(resumed.pages[0].title,'空港')
   assert.equal(resumed.recall,true)
-  assert.deepEqual(resumed,activeBook)
-  await manager.runHook('onBeforeWake',wake)
+  assert.deepEqual(fs.readFileSync(originalFile),baseline,'loading an old album never writes to it')
+  if(upgrading){
+    assert.equal(resumed.rev,activeBook.rev)
+    assert.equal(resumed.enabled,activeBook.enabled)
+    assert.equal(resumed.mode,'原有回忆')
+    assert.equal(resumed.active,false)
+    assert.equal(resumed.quotes,false)
+    const {range,...page}=resumed.pages[0]
+    assert.equal(range,'legacy')
+    assert.deepEqual(page,activeBook.pages[0])
+  } else assert.deepEqual(resumed,activeBook)
+  await message('听歌')
   await manager.runHook('onAfterReply',after)
   assert.deepEqual(await action('view'),resumed,'the first capture must stay deduplicated after replacement')
   // Keep the healthy book even if the staged backup is unreadable.
@@ -109,7 +136,7 @@ try {
   assert.equal(restored.enabled,false)
   assert.equal(restored.recall,false)
   await manager.runCommand('/私藏 开启',command)
-  await manager.runHook('onBeforeWake',wake)
+  await message('验证')
   assert.equal((await action('view')).enabled,true)
   assert.equal((await action('preview',{name})).count,before.pages.length)
   await manager.runCommand('/私藏 暂停',command)
@@ -152,6 +179,47 @@ try {
   assert.deepEqual(fs.readFileSync(file('previous')),unchanged[0])
   assert.deepEqual(fs.readFileSync(file('snapshot')),unchanged[3])
   assert.equal(fs.existsSync(file('rollback')),false)
+  // A second real extension exercises the host hook aggregator.
+  await manager.close()
+  const sample=path.join(tmp,'extensions','local-fixture')
+  fs.mkdirSync(sample)
+  fs.writeFileSync(path.join(sample,'extension.json'),JSON.stringify({id:'local-fixture',name:'演示',version:'1.0.0',api:1,module:'daily',capabilities:[]}))
+  fs.writeFileSync(path.join(sample,'index.mjs'),"export default {id:'local-fixture',name:'演示',version:'1.0.0',module:'daily',hooks:{onBeforeWake(c){return c.reason==='proactiveCheck'?{extraPrompt:'鱼缸'.repeat(150)}:{}}}}")
+  manager=open()
+  await manager.init()
+  await manager.runCommand('/私藏 推荐带旧评',command)
+  await message('确认')
+  assert.equal((await action('view')).quotes,true)
+  await message('听歌')
+  await manager.runHook('onAfterReply',{...after,messages:['《初雪》收进册子。批注：好像小猫']})
+  const named=await message('《初雪》')
+  assert.match(named.extraPrompts[0].text,/好像小猫/)
+  await manager.runHook('onAfterReply',{...after,messages:['《初雪》先留着，随缘再分享']})
+  const opportunity={...wake,reason:'proactiveCheck',unreadCount:0,recentUserText:''}
+  const {extraPrompts}=await manager.runHook('onBeforeWake',opportunity)
+  assert.equal(extraPrompts.length,2,'both extensions supplied prompts')
+  const candidate=extraPrompts.find(x=>x.text.includes('初雪'))?.text
+  assert.ok(candidate && candidate.length<=55)
+  assert.doesNotMatch(candidate,/好像小猫/)
+  const profile=await import(pathToFileURL(path.resolve(process.argv[2],'src/prompt-profile.js')))
+  // Simulate the final bridge guard, using the real profile selector and filter.
+  function render(settings,parts,providerActive=false) {
+    if(providerActive) return ''
+    const joined=parts.map(p=>p.text).join('\n\n').slice(0,1200)
+    return profile.isOnDemandPromptProfile(settings)?
+      profile.filterExtensionExtraPromptOnDemand(joined,'',{wakeReason:'proactiveCheck'}):joined
+  }
+  assert.match(render('standard',extraPrompts),/初雪/)
+  for(const setting of ['on_demand','thin_shell']){
+    assert.equal(render(setting,[{text:candidate}]),candidate)
+    assert.equal(render(setting,extraPrompts),'')
+  }
+  assert.equal(render('standard',extraPrompts,true),'')
+  await manager.runHook('onAfterReply',{...after,messages:['之前留的《初雪》，现在想给你听']})
+  assert.equal((await action('view')).pages.at(-1).fold.scene,'随缘')
+  const next=await manager.runHook('onBeforeWake',opportunity)
+  assert.ok(!next.extraPrompts.some(x=>x.text.includes('初雪')))
+  console.log('PASS · shared prompts, profiles, proactive cooldown')
   console.log('PASS · isolated host, panel, enrollment, capture, recall, scope, replacement, quarantine, restore, re-enable, pause, interrupted recovery, read-only preview')
 } finally {
   clearInterval(active)
