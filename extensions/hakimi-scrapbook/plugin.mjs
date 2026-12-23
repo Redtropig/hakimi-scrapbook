@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto'
 import {choose,hold,skip,rights,suitable} from './prompts.mjs'
 import {reference,match,listen,tailNote,draw,find,versionOptions} from './pages.mjs'
 import {storage,belongs,fingerprint,NO_CHANGE,RotationPending} from './storage.mjs'
@@ -199,8 +200,22 @@ export function createPlugin(home,clock=Date.now) {
       appendNote(item,{note:text},now,'cat',draft.grant)
     })
   }
-  function after(c) {
+  function before(c) {
+    const out=wake(c)
+    if(!gate || !Object.hasOwn(c,'replyDeliveryAvailable')) return out
+    // On capable hosts, a missing receipt is never permission to save the first bubble.
+    if(c.replyDeliveryAvailable!==true) { gate=null; return out }
+    gate.delivery=randomUUID()
+    return {...out,requestReplyDelivery:gate.delivery}
+  }
+  function after(c,delivered=false) {
     const g=gate,now=clock()
+    if(delivered) {
+      if(!g?.delivery || c.replyDelivery!==g.delivery) return
+    } else if(g?.delivery) {
+      if(c.sessionKey!==g.key) reset()
+      return
+    }
     gate=null
     const token=pendingNote
     pendingNote=null
@@ -209,8 +224,8 @@ export function createPlugin(home,clock=Date.now) {
       return
     }
     if(!g || g.key!==c.sessionKey) return
-    if(now<g.at || g.expires<=now || c.triggerIsOwner!==true || String(c.triggerUserId)!==g.id) { gate=null; return }
-    if(!Array.isArray(c.messages) || c.messages.some(excludesRecord)) {
+    if(now<g.at || g.expires<=now || (!delivered && (c.triggerIsOwner!==true || String(c.triggerUserId)!==g.id))) return
+    if(!Array.isArray(c.messages) || c.messages.some(s=>typeof s!=='string'||excludesRecord(s))) {
       reset()
       return
     }
@@ -278,7 +293,7 @@ export function createPlugin(home,clock=Date.now) {
       saved=store.read()
       if(!saved?.enabled || saved.rev!==error.rev || !belongs(saved,g.key) || !saved.undo) return
     }
-    if(c.messages.length===1 && !d.note && !g.choice && (d.op==='add'||d.op==='edit')) {
+    if(!delivered && c.messages.length===1 && !d.note && !g.choice && (d.op==='add'||d.op==='edit')) {
       pendingNote={key:g.key,at:now,id:saved.undo.id,rev:saved.rev}
     }
   }
@@ -343,8 +358,9 @@ export function createPlugin(home,clock=Date.now) {
     commands:{'/私藏':command},
     hooks:{
       onMessage:incoming,
-      onBeforeWake(c){ try { return wake(c) } catch { problem=true; cancel(); return {} } },
-      onAfterReply(c){ try { after(c) } catch { problem=true; reset() } }
+      onBeforeWake(c){ try { return before(c) } catch { problem=true; cancel(); return {} } },
+      onAfterReply(c){ try { after(c) } catch { problem=true; reset() } },
+      onReplyDelivered(c){ try { after(c,true) } catch { problem=true; reset() } }
     },
     setupGuide:()=>({
       title:'猫猫的私藏册',summary:'先翻一页虚构手记。'+help+'收到说明后，五分钟内再发一句普通文字验证。',

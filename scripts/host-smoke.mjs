@@ -13,12 +13,27 @@ const dest=path.join(tmp,'extensions',id)
 const stateDir=path.join(tmp,'state')
 fs.mkdirSync(stateDir)
 // An optional earlier package exercises an in-place upgrade using synthetic data.
-fs.cpSync(process.argv[3]?path.resolve(process.argv[3]):path.resolve('extensions',id),dest,{recursive:true})
+const previous=process.argv.slice(3).find(arg=>!arg.startsWith('--'))
+fs.cpSync(previous?path.resolve(previous):path.resolve('extensions',id),dest,{recursive:true})
 const upgrading=JSON.parse(fs.readFileSync(path.join(dest,'extension.json'))).version.startsWith('0.1.')
+let delivered,seq=0
 const message=async(q,more={})=>{
-  const result=await manager.runHook('onMessage',{...command,text:q,rawText:q,...more})
+  const replySource={messageId:String(++seq),receivedAt:Date.now(),current:()=>true}
+  const result=await manager.runHook('onMessage',{...command,text:q,rawText:q,...more},{replySource})
   assert.equal(result.replies.length,0)
-  return manager.runHook('onBeforeWake',{...wake,recentUserText:q})
+  const decision=await manager.runHook('onBeforeWake',{...wake,recentUserText:q},{replySource})
+  delivered=decision.replyDelivery
+  return decision
+}
+async function send(...messages){
+  const receive=delivered
+  delivered=null
+  const before=receive && await action('view')
+  for(const text of messages) await manager.runHook('onAfterReply',{...after,messages:[text]})
+  if(receive){
+    assert.deepEqual(await action('view'),before,'per-bubble hook must not consume a verified turn')
+    await receive(messages)
+  }
 }
 const open=(root=stateDir)=>createExtensionManager({extensionsDir:path.dirname(dest),stateDir:root,quotaSyncFn:async()=>null})
 let manager=open()
@@ -53,14 +68,13 @@ try {
     assert.equal((await action('view')).pages.length,0)
   }
   await message('听歌')
-  await manager.runHook('onAfterReply',after)
+  await send(...after.messages)
   const saved=await action('view')
   assert.equal(saved.pages.length,1)
   assert.equal(saved.pages[0].notes[0].text,'弦乐还有回声')
   assert.ok(fs.existsSync(path.join(stateDir,'plugin-sandbox-home',id,'book.json')))
   await message('听歌')
-  await manager.runHook('onAfterReply',{...after,messages:['《飞花》收进册子，贴个春天。']})
-  await manager.runHook('onAfterReply',{...after,messages:['批注：像笛子合奏。']})
+  await send('《飞花》收进册子，贴个春天。','批注：像笛子合奏。')
   const split=await action('view')
   assert.deepEqual(split.pages.map(p=>p.notes[0]?.text),['弦乐还有回声','像笛子合奏。'])
   const undone=await action('change',{op:'undo',rev:split.rev})
@@ -96,7 +110,7 @@ try {
     assert.deepEqual(page,activeBook.pages[0])
   } else assert.deepEqual(resumed,activeBook)
   await message('听歌')
-  await manager.runHook('onAfterReply',after)
+  await send(...after.messages)
   assert.deepEqual(await action('view'),resumed,'the first capture must stay deduplicated after replacement')
   // Keep the healthy book even if the staged backup is unreadable.
   const dir=path.join(stateDir,'plugin-sandbox-home',id)
@@ -192,9 +206,9 @@ try {
     // primary there is no proof of that fact, so automatic selection must wait.
     assert.ok(recovered.rateWarning || recovered.warning)
     await message('听歌')
-    await manager.runHook('onAfterReply',{...after,messages:['《微雨》收进册子']})
+    await send('《微雨》收进册子')
     await message('先留一页')
-    await manager.runHook('onAfterReply',{...after,messages:['《微雨》先留着，随缘再分享']})
+    await send('《微雨》先留着，随缘再分享')
     assert.equal((await manager.runHook('onBeforeWake',{...wake,reason:'proactiveCheck',
       unreadCount:0,recentUserText:''})).extraPrompts.length,0)
   }
@@ -210,10 +224,10 @@ try {
   await message('确认')
   assert.equal((await action('view')).quotes,true)
   await message('听歌')
-  await manager.runHook('onAfterReply',{...after,messages:['《初雪》收进册子。批注：好像小猫']})
+  await send('《初雪》收进册子。批注：好像小猫')
   const named=await message('《初雪》')
   assert.match(named.extraPrompts[0].text,/好像小猫/)
-  await manager.runHook('onAfterReply',{...after,messages:['《初雪》先留着，随缘再分享']})
+  await send('《初雪》先留着，随缘再分享')
   const opportunity={...wake,reason:'proactiveCheck',unreadCount:0,recentUserText:''}
   const {extraPrompts}=await manager.runHook('onBeforeWake',opportunity)
   assert.equal(extraPrompts.length,2,'both extensions supplied prompts')
@@ -238,6 +252,22 @@ try {
   assert.equal((await action('view')).pages.at(-1).fold.scene,'随缘')
   const next=await manager.runHook('onBeforeWake',opportunity)
   assert.ok(!next.extraPrompts.some(x=>x.text.includes('初雪')))
+  // Older sandboxes enumerate arbitrary hook names without implementing them.
+  if(delivered || process.argv.includes('--expect-delivery')){
+    await message('《初雪》')
+    assert.equal(typeof delivered,'function')
+    const intro='给《初雪》改个口：刚才只听到了风声'
+    const end='仔细听还有片树叶轻轻落下来。'
+    const before=await action('view')
+    for(const text of [intro,end]) await manager.runHook('onAfterReply',{...after,messages:[text]})
+    assert.deepEqual(await action('view'),before)
+    await delivered([intro+'，'+end])
+    await delivered([intro+'，'+end])
+    const updated=await action('view')
+    assert.equal(updated.pages.at(-1).notes.length,2)
+    assert.equal(updated.pages.at(-1).notes.at(-1).text,'刚才只听到了风声，'+end)
+    console.log('PASS · opt-in receipt, legacy hooks suppressed, one complete review')
+  }
   console.log('PASS · shared prompts, profiles, proactive cooldown')
   console.log('PASS · isolated host, panel, enrollment, capture, recall, scope, replacement, quarantine, restore, re-enable, pause, interrupted recovery, read-only preview')
 } finally {
