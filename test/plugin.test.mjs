@@ -169,3 +169,63 @@ test('从面板改正一条错字可撤销，不影响原有落笔时间',t=>{
   assert.equal(next.pages[0].notes[0].at,item.notes[0].at)
   assert.equal(a.action('undo').pages[0].notes[0].text,demo.note)
 })
+
+const titleBubble='《海边的树》收进册子，贴个初夏。'
+const noteBubble='批注：低音像脚下的潮声。'
+test('同一次回调里的两条气泡能得到一页完整手记',t=>{
+  const a=app(t);a.enable()
+  a.wake('听歌')
+  a.send('',{messages:[titleBubble,noteBubble]})
+  const [item]=a.view().pages
+  assert.deepEqual(item.notes.map(n=>n.text),['低音像脚下的潮声。'])
+  assert.equal(a.action('undo').pages.length,0)
+})
+test('首条快返和后续气泡分开回调时，批注只接一次且保留原撤销边界',t=>{
+  const a=app(t);a.enable()
+  a.chat('听歌',titleBubble)
+  a.advance(4800)
+  a.send(noteBubble)
+  a.send(noteBubble)
+  const b=a.view()
+  assert.equal(b.pages.length,1)
+  assert.deepEqual(b.pages[0].notes.map(n=>n.text),['低音像脚下的潮声。'])
+  assert.equal(a.action('undo').pages.length,0)
+})
+test('已有作品分气泡补记后，一次撤销还原此前的批注与心情签',t=>{
+  const a=app(t);a.enable()
+  const before=a.action('add',{title:'海边的树',note:'最早的感受',tags:['晨光']})
+  a.chat('听歌',titleBubble)
+  a.send(noteBubble)
+  assert.equal(a.view().pages[0].notes.length,2)
+  assert.deepEqual(a.action('undo').pages,before.pages)
+})
+test('超时、插话、换会话、错身份、页面改动或不安全的内容不能接到前页',t=>{
+  const a=app(t);a.enable()
+  for(const f of [
+    ()=>a.advance(5001),()=>a.wake('再听一首'),()=>a.send('嗯嗯'),
+    ()=>a.send(noteBubble,{sessionKey:'qq:group:11001'}),
+    ()=>a.send(noteBubble,{triggerIsOwner:false}),()=>a.send(noteBubble,{triggerUserId:'22002'}),
+    ()=>a.action('recall',{value:true}),()=>a.send('批注：未发布的录音'),
+    ()=>a.send('批注：同学的邮箱 fake@example.invalid'),()=>a.send('批注：给《另一首》写的短评'),
+    ()=>a.send('',{messages:[noteBubble,'转发一下']})
+  ]) {
+    a.advance(180000)
+    a.chat('听歌',titleBubble)
+    f()
+    a.send(noteBubble)
+    assert.equal(a.view().pages[0].notes.length,0)
+  }
+})
+test('原始单条已有批注不能再接第二条，普通闲聊也不当作批注',t=>{
+  const a=app(t);a.enable()
+  a.chat('聊音乐',titleBubble+'批注：先留一句。')
+  a.send(noteBubble)
+  assert.deepEqual(a.view().pages[0].notes.map(n=>n.text),['先留一句。'])
+})
+
+test('后续气泡里的拒绝记录提示与当前批次采用同一规则',t=>{
+  const a=app(t);a.enable()
+  a.chat('听歌',titleBubble)
+  a.send('批注：不要保存这句话')
+  assert.equal(a.view().pages[0].notes.length,0)
+})

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { safeText, source, labels, reference, match, listen, draw, find } from './pages.mjs'
+import { safeText, source, labels, reference, match, listen, tailNote, draw, find } from './pages.mjs'
 import { storage, belongs, fingerprint } from './storage.mjs'
 
 const ownerId=k=>typeof k==='string' && /^qq:private:[1-9]\d{4,12}$/.test(k) ? k.slice(11) : ''
 const minute=60_000
+const excludesRecord=s=>/未发布|私密|未公开|仅供试听|私人|不要记录|不要收|不许收|不要保存|小样|草稿|不想收藏/.test(String(s))
 const action=(label,run)=>({label,hidden:true,run:ctx=>{
   try { return run(ctx?.payload||{}) } catch (error) {
     // Never relay host paths, file fragments or private JSON in an error.
@@ -104,8 +105,10 @@ export function createPlugin(home,clock=Date.now) {
   let choice=null
   let problem=false
   let recent=null
-  function reset() { gate=null; choice=null; recent=null }
+  let pendingNote=null
+  function reset() { gate=null; choice=null; recent=null; pendingNote=null }
   function command(c) {
+    pendingNote=null
     const id=ownerId(c.sessionKey)
     if(!id || c.isOwner!==true || c.kind!=='private' || String(c.userId)!==id) return {handled:true}
     const args=String(c.args??'').trim()
@@ -128,6 +131,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   function wake(c) {
+    pendingNote=null
     const key=c.sessionKey
     const id=ownerId(key)
     if(!id || c.isOwnerSession!==true) {
@@ -145,7 +149,7 @@ export function createPlugin(home,clock=Date.now) {
     }
     const b=store.read()
     if(!b?.enabled || !belongs(b,key)) return {}
-    if(!q || /未发布|私密|未公开|仅供试听|私人|不要记录|不要收|不许收|不要保存|小样|草稿|不想收藏/.test(q)) {
+    if(!q || excludesRecord(q)) {
       choice=null
       return {}
     }
@@ -182,12 +186,31 @@ export function createPlugin(home,clock=Date.now) {
     return {}
   }
 
+  function attachNote(c,now,token) {
+    if(now<token.at || now-token.at>5000 || c.sessionKey!==token.key || c.triggerIsOwner!==true ||
+       String(c.triggerUserId)!==ownerId(token.key) || !Array.isArray(c.messages) || c.messages.length!==1) return
+    const text=tailNote(c.messages[0])
+    if(!text) return
+    const store=db(), b=store.read()
+    if(!b?.enabled || b.rev!==token.rev || !belongs(b,token.key) || b.undo?.id!==token.id) return
+    // Keep the undo snapshot from before the original save, even for an existing page.
+    store.write(token.rev,draft=>{
+      const item=draft.pages.find(p=>p.id===token.id)
+      if(!item || item.archived) throw new Error('书页已变化')
+      item.notes.push({at:now,text})
+    })
+  }
   function after(c) {
     const g=gate,now=clock()
+    const token=pendingNote
+    pendingNote=null
+    if(token) {
+      if(Array.isArray(c.messages) && !c.messages.some(excludesRecord)) attachNote(c,now,token)
+      return
+    }
     if(!g || g.key!==c.sessionKey) return
     if(g.expires<=now || c.triggerIsOwner!==true || String(c.triggerUserId)!==g.id) { gate=null; return }
-    if(!Array.isArray(c.messages) || c.messages.some(s=>
-      /未发布|私密|未公开|仅供试听|私人|不要记录|不要收|不许收|不要保存|小样|草稿|不想收藏/.test(String(s)))) {
+    if(!Array.isArray(c.messages) || c.messages.some(excludesRecord)) {
       reset()
       return
     }
@@ -220,10 +243,13 @@ export function createPlugin(home,clock=Date.now) {
     } else if(page) d.id=page.id
     const tag=fingerprint(b,[d.op==='edit'?'add':d.op,d.title,d.version||page?.version||'',d.source||page?.source||'',d.note,d.tags])
     if(b.seen.some(x=>x.key===tag && now-x.at<2*minute)) return
-    store.write(b.rev,draft=>{
+    const saved=store.write(b.rev,draft=>{
       apply(draft,d,now)
       draft.seen=[{key:tag,at:now},...draft.seen.slice(0,31)]
     })
+    if(c.messages.length===1 && !d.note && !g.choice && (d.op==='add'||d.op==='edit')) {
+      pendingNote={key:g.key,at:now,id:saved.undo.id,rev:saved.rev}
+    }
   }
 
   function change(d) {
@@ -249,7 +275,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.0',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.1',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},

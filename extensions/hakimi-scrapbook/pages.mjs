@@ -113,10 +113,24 @@ function sentence(raw) {
   return intent
 }
 
+// Fast-return QQ adapters may put an explicit note in its own bubble.
+export function tailNote(value) {
+  if(typeof value!=='string' || value.length>170 || /[《》「」“”\r\n]|(?:转发|示例|复述|原话|批注[：:].*批注[：:])/.test(value)) return null
+  const match=value.trim().match(/^批注[：:]\s*(.+)$/)
+  if(!match) return null
+  try { return safeText(match[1],160,true) } catch { return null }
+}
+
 export function listen(messages) {
   if (!Array.isArray(messages) || messages.length>12) return null
   try {
-    const intents=messages.filter(m=>typeof m==='string').map(m=>sentence(m.trim())).filter(Boolean)
-    return intents.length===1 ? intents[0] : null
+    const parsed=messages.map(m=>typeof m==='string' ? sentence(m.trim()) : null)
+    const intents=parsed.filter(Boolean)
+    if(intents.length!==1) return null
+    if(parsed.length===2 && parsed[0]?.op==='add' && !parsed[0].note) {
+      const note=tailNote(messages[1])
+      if(note) parsed[0].note=note
+    }
+    return intents[0]
   } catch { return null }
 }
