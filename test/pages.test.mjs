@@ -50,3 +50,29 @@ test('抽签避开上次翻过的页和抽屉，按作者心情版本过滤', ()
   assert.equal(pages.draw([c]),null)
   assert.deepEqual(pages.find([a,b,c],'橘 晚风 木管'),[b])
 })
+test('链接里的问号不阻止收藏，问句和无效链接仍拒收',()=>{
+  const line='《微光》收进册子'
+  const link='https://www.bilibili.com/video/BV1xx411c7mD?p=2&from=foo'
+  assert.equal(pages.listen([line+' '+link])?.source,'BV1xx411c7mD?p=2')
+  assert.equal(pages.listen([line+' https://music.163.com/song?id=42'])?.source,'NCM:42')
+  for(const s of [line+'? '+link,line+' '+link+'？',line+' '+link+'?',line+' https://bad.invalid/?p=2',line+' '+link+' '+link]) {
+    assert.equal(pages.listen([s]),null,s)
+  }
+})
+test('同批次示例或撤销意图否决整次收藏，合法分条批注仍生效',()=>{
+  const first='《风筝》收进册子，贴个春天。'
+  for(const items of [[first,'刚才那句只是示例'],['举个例子',first], [first+'批注：好听','等等','别收了'],[first,'先不收'],[first,'取消收藏'],[first,'我收回刚才那句']]){
+    assert.equal(pages.listen(items),null,items.join('/'))
+  }
+  assert.equal(pages.listen([first,'批注：树叶的声音。'])?.note,'树叶的声音。')
+  assert.equal(pages.listen(['塞抽屉里别抽它'])?.op,'archive')
+  assert.equal(pages.listen(['好特别的鼓点',first])?.title,'风筝')
+  for(const s of ['只是个示范','算了，先不记了','我刚才是举例','刚才那句作废','别了，先放着']){
+    assert.equal(pages.listen([first,s]),null,s)
+  }
+})
+test('兼容字符先规范化再折叠大小写',()=>{
+  const item={title:'𝑨',author:'甲',version:'',source:'',tags:[]}
+  assert.deepEqual(pages.find([item],'a'),[item])
+  assert.deepEqual(pages.match([item],{title:'a'}),[item])
+})

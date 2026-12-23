@@ -229,3 +229,50 @@ test('后续气泡里的拒绝记录提示与当前批次采用同一规则',t=>
   a.send('批注：不要保存这句话')
   assert.equal(a.view().pages[0].notes.length,0)
 })
+
+test('撤销只释放该次聊天操作，新唤醒可重试，无新唤醒的旧回调不能重放',t=>{
+  const a=app(t);a.enable()
+  const first='《夏风》收进册子。批注：尾奏'
+  const add='给《夏风》添一句：前奏'
+  a.chat('听歌',first)
+  a.chat('听歌',first)
+  assert.equal(a.view().pages[0].notes.length,1)
+  a.chat('听歌',add)
+  a.action('undo')
+  a.send(add)
+  a.chat('听歌',first)
+  assert.equal(a.view().pages[0].notes.length,1)
+  a.chat('听歌',add)
+  assert.equal(a.view().pages[0].notes.length,2)
+  a.chat('听歌',titleBubble)
+  a.send(noteBubble)
+  a.action('undo')
+  a.send(titleBubble)
+  a.send(noteBubble)
+  assert.equal(a.view().pages.length,1)
+  a.chat('听歌',titleBubble)
+  a.send(noteBubble)
+  assert.equal(a.view().pages[1].notes.length,1)
+})
+test('同名同版本不同作者在澄清后可分别收到同一批注',t=>{
+  const a=app(t);a.enable()
+  a.action('recall',{value:true})
+  for(const author of ['甲','乙']) a.action('add',{title:'微光',author})
+  for(const choice of ['前者','后者','后者']){
+    a.chat('听《微光》','给这页添一句：尾奏很好听')
+    assert.match(a.wake('刚才的呢').extraPrompt,/前者/)
+    a.send(choice)
+  }
+  assert.deepEqual(a.view().pages.map(p=>p.notes.length),[1,1])
+})
+test('抽页允许已支持的来源编号，查询不进入正文，也不放宽正文限制',t=>{
+  const a=app(t);a.enable()
+  const source='NCM:'+'2'.repeat(10)
+  const [p]=a.action('add',{title:'微光',source}).pages
+  assert.equal(a.action('draw',{query:source}).selected,p.id)
+  const rev=a.view().rev
+  assert.equal(a.action('draw',{query:'无匹配的词'}).rev,rev)
+  for(const query of [[],{},false,'a'.repeat(81)]) assert.throws(()=>a.action('draw',{query}))
+  assert.throws(()=>a.action('add',{title:source}))
+  assert.equal(a.view().pages[0].title,'微光')
+})

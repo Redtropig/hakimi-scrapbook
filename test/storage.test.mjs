@@ -78,3 +78,93 @@ test('损坏和缺失的册子不触发隐式初始化，旧备份不串册',t=>
   fs.unlinkSync(path.join(dir,'book.json'))
   assert.throws(()=>s.bind('qq:private:22002'))
 })
+
+function threeVersions(t) {
+  const env=setup(t), s=env.open()
+  const first=s.bind(key)
+  s.backup(first.rev)
+  const saved=s.write(first.rev,b=>{b.recall=true})
+  const current=s.write(saved.rev,b=>{b.recall=false})
+  return {...env,s,saved,current}
+}
+function failRename(t,dir,target) {
+  const rename=fs.renameSync
+  return t.mock.method(fs,'renameSync',(a,b)=>{
+    if(b===path.join(dir,target+'.json')) throw new Error('simulated commit failure')
+    return rename(a,b)
+  })
+}
+test('恢复提交中断，重启后仍有原册与原恢复来源',t=>{
+  const {s,dir,open,current,saved}=threeVersions(t)
+  const before=s.preview('previous')
+  const fault=failRename(t,dir,'book')
+  assert.throws(()=>s.restore('previous',before.ticket))
+  fault.mock.restore()
+  assert.equal(open().read().rev,current.rev)
+  assert.equal(open().preview('previous').ticket,before.ticket)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,saved.rev)
+  assert.equal(open().restore('previous',before.ticket).enabled,false)
+})
+test('恢复提交后备份切换被打断，重新打开时仍能恢复回退版本',t=>{
+  const {s,dir,open,current}=threeVersions(t)
+  const ticket=s.preview('previous').ticket
+  const fault=failRename(t,dir,'previous')
+  try { s.restore('previous',ticket) } catch (err) { assert.match(err.message,/simulated commit failure/) }
+  fault.mock.restore()
+  assert.equal(open().read().enabled,false)
+  open().bind(key)
+  open().preview('previous')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,current.rev)
+})
+test('从自动备份或快照恢复再启用，不消耗恢复前的版本',t=>{
+  for(const name of ['snapshot','previous']){
+    const {s,dir,open,current}=threeVersions(t)
+    s.restore(name,s.preview(name).ticket)
+    assert.throws(()=>s.bind(key+'1'))
+    const b=open().bind(key)
+    assert.equal(b.enabled,true)
+    assert.equal(b.recall,false)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'previous.json'))).rev,current.rev)
+    assert.throws(()=>s.restore(name,'stale'))
+    assert.equal(s.restore('previous',s.preview('previous').ticket).enabled,false)
+  }
+})
+test('超容活动册可预览健康快照，恢复前检查变化并保全损坏文件',t=>{
+  const {s,dir}=threeVersions(t)
+  const file=path.join(dir,'book.json')
+  fs.writeFileSync(file,'x'.repeat(4*1024*1024+1))
+  assert.throws(()=>s.read(),/容量/)
+  const before=s.preview('snapshot')
+  fs.appendFileSync(file,'!')
+  assert.throws(()=>s.restore('snapshot',before.ticket),/预览/)
+  const data=fs.readFileSync(file)
+  assert.equal(s.restore('snapshot',s.preview('snapshot').ticket).enabled,false)
+  assert.deepEqual(fs.readFileSync(path.join(dir,'damaged.json')),data)
+  assert.equal(s.read().recall,false)
+  fs.writeFileSync(path.join(dir,'snapshot.json'),data)
+  assert.throws(()=>s.preview('snapshot'),/容量/)
+})
+test('已有损坏副本不会被再次恢复覆盖，拒绝从非普通文件恢复',t=>{
+  const {s,dir}=threeVersions(t)
+  const file=path.join(dir,'book.json')
+  const damaged=path.join(dir,'damaged.json')
+  fs.writeFileSync(file,'{')
+  fs.writeFileSync(damaged,'old')
+  assert.throws(()=>s.restore('snapshot',s.preview('snapshot').ticket))
+  assert.equal(fs.readFileSync(damaged,'utf8'),'old')
+  assert.equal(fs.readFileSync(file,'utf8'),'{')
+  fs.unlinkSync(file)
+  fs.mkdirSync(file)
+  assert.throws(()=>s.preview('snapshot'))
+})
+test('普通修改可以赋值为假，恢复流程遇到无关的暂存册拒绝覆盖',t=>{
+  const {s,dir,current}=threeVersions(t)
+  const next=s.write(current.rev,b=>b.enabled=false)
+  assert.equal(s.read().enabled,false)
+  const previous=path.join(dir,'previous.json')
+  const contents=fs.readFileSync(previous)
+  fs.copyFileSync(previous,path.join(dir,'rollback.json'))
+  assert.throws(()=>s.preview('previous'),/恢复中的备份/)
+  assert.equal(s.read().rev,next.rev)
+  assert.deepEqual(fs.readFileSync(previous),contents)
+})
