@@ -12,9 +12,12 @@ const updated={...initial,rev:'two',pages:[{...pages[0],title:'新标题'}]}
 function element() {
   return {value:'',children:[],open:false,close(){this.open=false},showModal(){this.open=true},
     replaceChildren(...c){this.children=c},append(...a){this.children.push(...a)},setAttribute(){},
-    querySelector(){return {}},reportValidity(){return true}}
+    focus(){this.focused=true},querySelector(){return {}},reportValidity(){return true}}
 }
-async function panel() {
+const walk=e=>[e,...(e.children||[]).flatMap(walk)]
+const button=(e,text)=>walk(e).find(x=>x.textContent===text)
+function editForm($) { $('organize').onclick(); button($('fields'),'修改资料').onclick() }
+async function panel(seed=initial) {
   const elements={}, $=k=>elements[k]??=element()
   $('empty').children=[element(),element()]
   const handlers={},out=[]
@@ -22,7 +25,7 @@ async function panel() {
     window:{parent:{postMessage:m=>out.push(m)},addEventListener:(k,f)=>handlers[k]=f},
     ResizeObserver:class{observe(){}},setTimeout:()=>1,clearTimeout(){},
     FormData:class extends Map{constructor(){
-      const controls=$('fields').children.map(el=>el.children[0]).filter(input=>input?.name)
+      const controls=walk($('fields')).filter(input=>input?.name)
       super(controls.map(input=>[input.name,input.value]))
     }}}
   vm.runInNewContext(script,context)
@@ -31,7 +34,7 @@ async function panel() {
     handlers.message({source:context.window.parent,data:{type:'hakimi-ext-result',ok,result,reqId:m.reqId,error:'旧请求失败'}})
     await new Promise(r=>setImmediate(r))
   }
-  await deliver(initial)
+  await deliver(seed)
   return {$,deliver,out}
 }
 
@@ -39,7 +42,7 @@ test('修改作品和改字都使用打开表单时的修订号',async()=>{
   for(const action of ['edit','correct']) {
     const {$,deliver,out}=await panel()
     $('refresh').onclick()
-    if(action==='edit') $('edit').onclick()
+    if(action==='edit') editForm($)
     else $('entries').children[0].children[1].onclick()
     await deliver(updated)
     $('confirm').onclick()
@@ -53,7 +56,7 @@ test('修改作品和改字都使用打开表单时的修订号',async()=>{
 test('过期的保存响应更新书架，不能关闭或污染新表单',async()=>{
   for(const ok of [true,false]) {
     const {$,deliver}=await panel()
-    $('edit').onclick()
+    editForm($)
     $('confirm').onclick()
     $('close').onclick()
     $('note').onclick()
@@ -67,9 +70,9 @@ test('迟到的预览不能替换新弹窗，也不能重新打开已关闭的�
   for(const open of [true,false]){
     const {$,deliver}=await panel()
     $('prefs').onclick()
-    $('fields').children.find(btn=>btn.textContent==='查看手动快照').onclick()
+    button($('fields'),'查看手动快照').onclick()
     $('close').onclick()
-    if(open) $('edit').onclick()
+    if(open) editForm($)
     await deliver({at:123,count:1,ticket:'demo'})
     assert.equal($('popup').open,open)
     if(open) assert.equal($('dialogTitle').textContent,'修改这一页')
@@ -80,7 +83,7 @@ test('原册损坏时也能预览健康快照，确认前提示单独保全中�
   $('refresh').onclick()
   await deliver(null,false)
   $('prefs').onclick()
-  $('fields').children.find(btn=>btn.textContent==='查看手动快照').onclick()
+  button($('fields'),'查看手动快照').onclick()
   await deliver({at:123,count:1,ticket:'checked',pending:true})
   assert.ok($('fields').children.some(p=>p.textContent.includes('中断副本')))
   assert.equal(out.length,0)
@@ -94,7 +97,7 @@ test('原册损坏时也能预览健康快照，确认前提示单独保全中�
 })
 test('隔离仅对损坏暂存册显示，支持取消，确认不恢复旧册或暂停收录',async()=>{
   const {$,out,deliver}=await panel()
-  const option=()=>$('fields').children.find(e=>e.textContent==='保留当前册，只隔离损坏副本')
+  const option=()=>button($('fields'),'保留当前册，只隔离损坏副本')
   $('prefs').onclick()
   assert.equal(option(),undefined)
   $('close').onclick()
@@ -122,7 +125,7 @@ test('隔离仅对损坏暂存册显示，支持取消，确认不恢复旧册�
 test('健康原册选择恢复旧备份时提示隔离和保留原册两种选择',async()=>{
   const {$,out,deliver}=await panel()
   $('prefs').onclick()
-  $('fields').children.find(btn=>btn.textContent==='查看上次写入前的备份').onclick()
+  button($('fields'),'查看上次写入前的备份').onclick()
   await deliver({at:123,count:2,ticket:'older',pending:true,canIsolate:true})
   const text=$('fields').children.map(e=>e.textContent).join('')
   assert.match(text,/保留当前册/)
@@ -137,7 +140,7 @@ test('健康暂存版在确认前标明来源和备份切换，取消不会提�
     const {$,out,deliver}=await panel()
     $('prefs').onclick()
     const label=manual?'查看手动快照':'查看上次写入前的备份'
-    $('fields').children.find(btn=>btn.textContent===label).onclick()
+    button($('fields'),label).onclick()
     await deliver({at:123,count:1,ticket:'verified',staged:true})
     const text=$('fields').children.map(e=>e.textContent).join('')
     assert.match(text,manual?/手动快照/:/暂存的上一版/)
@@ -156,4 +159,46 @@ test('面板可搜索兼容字符，未抽到作品时不给成功提示',async(
   assert.equal(out[0].payload.query,'a')
   await deliver(initial)
   assert.doesNotMatch($('status').textContent,/已翻到/)
+})
+test('手记可回看旧评与双向回礼，隐藏抽屉内容，手工整理不会显示成猫猫',async()=>{
+  const gallery=[{...pages[0],fold:{scene:'想笑',by:'owner'},notes:[
+    {text:'最初',at:123,id:'old',by:'cat'},
+    {text:'后来',at:145,id:'new',type:'rethink',by:'cat',replyTo:'old'},
+    {text:'手写',at:156,by:'owner'},{text:'无署名',at:157}]},
+    {...pages[0],id:'two',title:'纸船',gifts:[{from:'demo',at:789,by:'cat'}]},
+    {...pages[0],id:'three',title:'隐去的页',archived:true,gifts:[{from:'demo',at:800,by:'cat'}]}]
+  const {$}=await panel({...initial,pages:gallery})
+  const entries=walk($('entries')).map(e=>e.textContent).join('')
+  assert.match(entries,/初记.*猫猫.*改主意.*回看.*主人.*旧手记/)
+  assert.match($('corner').textContent,/想笑/)
+  assert.doesNotMatch(walk($('connections')).map(e=>e.textContent).join(''),/隐去的页/)
+  walk($('connections')).find(e=>e.textContent?.includes('后来送给你')).onclick()
+  assert.equal($('title').textContent,'纸船')
+  assert.ok($('title').focused)
+  assert.ok(walk($('connections')).some(e=>e.textContent?.includes('从这页想起')))
+})
+test('读取失败只给出修复路径，设置先可见暂停，禁止直接开回忆',async()=>{
+  const {$,deliver}=await panel()
+  $('prefs').onclick()
+  assert.ok(button($('fields'),'暂停聊天收录'))
+  assert.equal(button($('fields'),'开启聊天回忆'),undefined)
+  $('close').onclick(); $('refresh').onclick()
+  await deliver(null,false)
+  assert.equal($('state').textContent,'读取失败')
+  assert.equal($('trial').hidden,true)
+  assert.equal($('new').disabled,true)
+  $('prefs').onclick()
+  assert.ok(button($('fields'),'查看手动快照'))
+})
+test('关联表单目标有版本，提交使用打开时版本，空目标不提交',async()=>{
+  const {$,out}=await panel({...initial,pages:[...pages,{...pages[0],id:'two',title:'纸船',version:'现场版'}]})
+  $('organize').onclick()
+  button($('fields'),'关联回礼').onclick()
+  const select=walk($('fields')).find(e=>e.name==='fromId')
+  assert.ok(walk(select).some(e=>e.textContent?.includes('现场版')))
+  select.value='two'
+  $('confirm').onclick()
+  assert.equal(out[0].payload.fromId,'two')
+  assert.equal(out[0].payload.id,'demo')
+  assert.equal(out[0].payload.rev,'one')
 })
