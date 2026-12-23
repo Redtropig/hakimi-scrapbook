@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { safeText, source, labels, scenes } from './pages.mjs'
+import { reduce } from './consent.mjs'
 
 const limit=4*1024*1024
 // v0.1.1 books could already occupy every byte. Only the variable cost of
@@ -79,6 +80,16 @@ function validate(b) {
   check([1,2].includes(b?.schema) && validId(b.rev) && validId(b.salt) && digest(b.binding))
   check(b.rollbackRev===undefined || validId(b.rollbackRev))
   check(date(b.updated) && typeof b.enabled==='boolean' && typeof b.recall==='boolean')
+  if(b.schema===1) check(b.grant===undefined && b.legacy===undefined && b.last===undefined)
+  if(b.legacy!==undefined) check(b.legacy===true && b.enabled && b.recall)
+  if(b.grant!==undefined) {
+    const g=b.grant
+    check(g && validId(g.id) && date(g.at) && typeof g.active==='boolean' && b.enabled && b.recall && !b.legacy)
+    check((g.quote===undefined && g.since===undefined) || (validId(g.quote) && date(g.since) && g.since>=g.at))
+  }
+  if(b.schema===2) check(!b.recall || b.legacy || b.grant)
+  if(b.last!==undefined) check(date(b.last.at) && ['收下一页','添一句','添追评','整理','折角','递出','回礼','撤销'].includes(b.last.kind))
+  check(b.dismissed===undefined || b.dismissed===true)
   check(Array.isArray(b.pages) && b.pages.length<=2000 && new Set(b.pages.map(p=>p.id)).size===b.pages.length)
   const ids=new Set(b.pages.map(p=>p.id))
   for(const p of b.pages) page(p,ids,b.schema===2)
@@ -222,17 +233,24 @@ export function storage(home) {
       return fn()
     })
   }
-  function bind(key) {
+  function bind(key,approval) {
     return withRotation(()=>{
       let b=read()
+      if(approval) check(approval.rev===(b?.rev??null),'册子刚有变化，请重新验证')
       if(b) {
         check(belongs(b,key),'请检查原有绑定')
+        if(approval) return change(b,approval.apply,{keepPrevious:!b.enabled && !approval.migrate})
         if(b.enabled) return b
         return change(b,next=>{ next.enabled=true },{keepPrevious:true})
       }
       const salt=randomUUID()
       b={schema:1,salt,binding:hash(salt+'|'+key),rev:randomUUID(),updated:Date.now(),
         enabled:true,recall:false,pages:[],undo:null,seen:[]}
+      if(approval) {
+        b.schema=2
+        b.dismissed=true
+        approval.apply(b)
+      }
       replace('book',encode(b))
       return b
     })
@@ -342,7 +360,8 @@ export function storage(home) {
     restore:(name,ticket)=>underLock(()=>{
       const s=snapshot(name)
       check(s.ticket===ticket,'请重新预览备份')
-      const next={...s.data,rev:randomUUID(),updated:Date.now(),recall:false,enabled:false}
+      const next={...s.data,rev:randomUUID(),updated:Date.now()}
+      reduce(next,'pause')
       delete next.rollbackRev
       if(s.b) return commit(s.b,next,{isolate:s.pending,staged:s.staged})
       const data=encode(next)

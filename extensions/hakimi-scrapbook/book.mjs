@@ -62,6 +62,7 @@ function offer(p,at,by) {
 // Only trusted call sites choose the actor. Form fields never set provenance.
 export function apply(b,d,now,by='owner') {
   if(d.op==='undo') return undo(b)
+  if(b.schema===1 && b.recall && !b.grant) b.legacy=true
   const i=d.op==='add'?-1:b.pages.findIndex(x=>x.id===d.id)
   const old=b.pages[i]
   requireValue(old || d.op==='add','找不到这一页')

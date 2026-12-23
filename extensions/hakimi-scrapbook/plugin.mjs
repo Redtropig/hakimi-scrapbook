@@ -1,9 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { safeText, source, labels, reference, match, listen, tailNote, draw, find, versionOptions } from './pages.mjs'
-import { storage, belongs, fingerprint, NO_CHANGE, RotationPending } from './storage.mjs'
+import {reference,match,listen,tailNote,draw,find,versionOptions} from './pages.mjs'
+import {storage,belongs,fingerprint,NO_CHANGE,RotationPending} from './storage.mjs'
+import {apply,appendNote} from './book.mjs'
+import {ownerId,owner,minute,help,modes,explain,scope,status,authorize,reduce,evidence,verified} from './consent.mjs'
 
-const ownerId=k=>typeof k==='string' && /^qq:private:[1-9]\d{4,12}$/.test(k) ? k.slice(11) : ''
-const minute=60_000
 const excludesRecord=s=>/未发布|私密|未公开|仅供试听|私人|不要记录|不要收|不许收|不要保存|小样|草稿|不想收藏/.test(String(s))
 const action=(label,run)=>({label,hidden:true,run:ctx=>{
   try { return run(ctx?.payload||{}) } catch (error) {
@@ -12,75 +11,16 @@ const action=(label,run)=>({label,hidden:true,run:ctx=>{
     throw new Error(/^[一-龥，。、]{2,60}$/.test(msg) ? msg : '操作未完成，请刷新或检查本机备份')
   }
 }})
-const describe=b=>b ? {
-  bound:true,enabled:b.enabled,recall:b.recall,rev:b.rev,pages:b.pages,canUndo:!!b.undo
-} : {bound:false,enabled:false,recall:false,pages:[],canUndo:false}
-
-function record(data,old,now) {
-  const src=source(data.source??old?.source)
-  const kind=data.kind??old?.kind??(src.startsWith('BV')?'影片':src?'音乐':'其他')
-  if(!['音乐','影片','其他'].includes(kind)) throw new Error('请选择作品类型')
-  const p={
-    id:old?.id??randomUUID(),created:old?.created??now,lastRead:old?.lastRead??0,
-    archived:old?.archived??false,kind,source:src,
-    title:safeText(data.title??old?.title,72,true),
-    author:safeText(data.author??old?.author??'',48),
-    version:safeText(data.version??old?.version??'',24),
-    tags:labels(data.tags??old?.tags??[]),notes:old?.notes?.slice()??[]
-  }
-  if(data.note) p.notes.push({at:now,text:safeText(data.note,160,true)})
-  return p
+const kinds={add:'收下一页',note:'添一句',rethink:'添追评',gift:'回礼',offer:'递出',fold:'折角',undo:'撤销'}
+function stamp(b,op,at) {
+  if(b.schema===2) b.last={kind:kinds[op]||'整理',at}
 }
-
-function apply(b,d,now) {
-  if(d.op==='undo') {
-    const u=b.undo
-    if(!u) throw new Error('没有可撤销的操作')
-    const i=b.pages.findIndex(x=>x.id===u.id)
-    if(i<0) throw new Error('找不到原页')
-    if (u.before) b.pages[i]=u.before
-    else b.pages.splice(i,1)
-    // Retain the history. Only a new owner wake against the post-undo revision
-    // can reach the recorder again. change() clears the old gate and note.
-    const entry=b.seen.find(x=>x.key===u.chatKey && !x.undone)
-    if(entry) entry.undone=true
-    b.undo=null
-    return
-  }
-  if(d.op==='recall' || d.op==='pause') {
-    if(d.op==='pause') b.enabled=false
-    b.recall=b.enabled && d.value===true
-    return
-  }
-  const i=d.op==='add' ? -1 : b.pages.findIndex(x=>x.id===d.id)
-  const old=b.pages[i]
-  if(!old && d.op!=='add') throw new Error('找不到这一页')
-  let next
-  switch(d.op) {
-    case 'archive': case 'restore':
-      next={...old,archived:d.op==='archive'}
-      break
-    case 'correct': {
-      const index=d.index
-      if(!Number.isInteger(index) || !old.notes[index]) throw new Error('找不到这条批注')
-      next={...old,notes:old.notes.slice()}
-      next.notes[index]={at:old.notes[index].at,text:safeText(d.note,160,true)}
-      break
-    }
-    case 'note':
-      next=record({note:safeText(d.note,160,true)},old,now)
-      break
-    case 'edit': case 'add':
-      next=record(d,old,now)
-      if(match(b.pages.filter(p=>p.id!==next.id),{...next,id:undefined}).length) {
-        throw new Error('已有相同作品，请补充版本或在原页添字')
-      }
-      break
-    default: throw new Error('未知操作')
-  }
-  b.undo={id:next.id,before:old??null}
-  if(i===-1) b.pages.push(next)
-  else b.pages[i]=next
+function describe(b) {
+  const pages=b?.pages.map(({period,opt,...p})=>({...p,
+    notes:p.notes.map(({quote,...note})=>note)
+  }))||[]
+  return {...scope(b),bound:!!b,rev:b?.rev,pages,canUndo:!!b?.undo,last:b?.last,
+    showIntro:!!b && !b.dismissed}
 }
 
 function queryCard(pages,q,ref) {
@@ -110,61 +50,74 @@ export function createPlugin(home,clock=Date.now) {
   let problem=false
   let recent=null
   let pendingNote=null
-  function reset() { gate=null; choice=null; recent=null; pendingNote=null }
+  let proof=null,feedback=null
+  function reset() { gate=null; choice=null; recent=null; pendingNote=null; proof=null }
+  function cancel() { reset(); enroll=null }
   function command(c) {
-    pendingNote=null
-    const id=ownerId(c.sessionKey)
-    if(!id || c.isOwner!==true || c.kind!=='private' || String(c.userId)!==id) return {handled:true}
-    const args=String(c.args??'').trim()
-    if(args==='开启') {
-      enroll={key:c.sessionKey,expires:clock()+5*minute}
-      return {handled:true,reply:'请在五分钟内再发一句普通消息验证主人私聊。绑定结果请看私藏册面板。'}
-    }
-    if(args==='暂停') {
-      if(enroll?.key===c.sessionKey) enroll=null
-      try {
+    reset()
+    if(!owner(c)) return {handled:true}
+    const args=String(c.args??'').trim(), key=c.sessionKey
+    const reply=text=>({handled:true,reply:text})
+    const ops={'暂停':'pause','基础':'recall','关闭旧评':'quotes','关闭主动':'active'}
+    try {
+      if(args==='取消') { enroll=null;return reply('已取消本次申请。已有设置不变。') }
+      if(modes.includes(args)) {
+        enroll=null
         const b=db().read()
-        if(belongs(b,c.sessionKey)) {
-          reset()
-          db().write(b.rev,x=>apply(x,{op:'pause'},clock()))
-        }
-      } catch {
-        problem=true
-        return {handled:true,reply:'未能确认暂停，请先在控制台停用私藏册，再检查本机备份。'}
+        if(b && !belongs(b,key)) return {handled:true}
+        enroll={key,mode:args,at:clock(),rev:b?.rev??null,migrate:b?.schema===1 && args!=='开启'}
+        return reply(explain(args))
       }
-      return {handled:true,reply:'请在面板核对暂停状态。'}
+      if(Object.hasOwn(ops,args)) {
+        cancel()
+        const b=db().read()
+        if(!belongs(b,key)) return {handled:true}
+        const next=db().write(b.rev,x=>reduce(x,ops[args]))
+        return reply(status(next))
+      }
+      if(args==='状态') {
+        const b=db().read()
+        return belongs(b,key)?reply(status(b)):{handled:true}
+      }
+      return reply(help)
+    } catch {
+      problem=true
+      cancel()
+      return reply(args==='暂停'?'未能确认暂停，请先在控制台停用私藏册，再检查本机备份。':'暂时无法核实，请先检查本机册子。')
     }
-    return {handled:true,reply:'用 /私藏 开启 或 /私藏 暂停，书页和备份在控制台的私藏册面板。'}
   }
-
-  function wake(c) {
+  function incoming(c) {
     pendingNote=null
-    const key=c.sessionKey
-    const id=ownerId(key)
-    if(!id || c.isOwnerSession!==true) {
-      if(gate?.key===key) reset()
+    gate=null
+    proof=evidence(c,clock())
+    if(!proof) reset()
+    return {}
+  }
+  function wake(c) {
+    const hit=proof
+    gate=null; proof=null; pendingNote=null
+    const key=c.sessionKey, id=ownerId(key), now=clock()
+    const q=String(c.recentUserText??'').trim()
+    if(!id || c.isOwnerSession!==true || !verified(hit,c,q,now) || excludesRecord(q)) {
+      reset()
       return {}
     }
-    gate=null
-    const now=clock()
-    const q=String(c.recentUserText??'').trim().slice(-300)
     const store=db()
-    if(enroll?.key===key && enroll.expires>now && q && !q.startsWith('/') && c.reason!=='proactive') {
-      enroll=null
-      store.bind(key)
+    if(enroll) {
+      const request=enroll
+      cancel()
+      if(request.key!==key || now<request.at || now-request.at>=5*minute) return {}
+      store.bind(key,{...request,apply:b=>authorize(b,request.mode,now)})
       problem=false
+      return {}
     }
     const b=store.read()
-    if(!b?.enabled || !belongs(b,key)) return {}
-    if(!q || excludesRecord(q)) {
-      choice=null
-      return {}
-    }
+    if(!b?.enabled || !belongs(b,key)) { reset(); return {} }
     const ref=reference(q)
     const previous=recent
     recent=null
-    gate={key,id,rev:b.rev,ref,expires:now+10*minute}
-    if(b.recall && choice?.key===key && choice.rev===b.rev && choice.expires>now) {
+    gate={key,id,rev:b.rev,ref,at:now,expires:now+10*minute}
+    if(b.recall && !b.grant && choice?.key===key && choice.rev===b.rev && choice.expires>now) {
       const pending=choice
       choice=null
       if(!ref || ref.title===pending.intent.title) {
@@ -176,7 +129,7 @@ export function createPlugin(home,clock=Date.now) {
       }
     }
     choice=null
-    if (b.recall && !/不要提|别提|不要翻|不想翻/.test(q)) {
+    if (b.recall && !b.grant && !/不要提|别提|不要翻|不想翻/.test(q)) {
       const continued=!ref && /这页|刚才那页|上次那首/.test(q) &&
         previous?.rev===b.rev && previous.expires>now && previous.key===key
       const card=continued ? b.pages.find(p=>p.id===previous.id && !p.archived) : queryCard(b.pages,q,ref)
@@ -205,11 +158,12 @@ export function createPlugin(home,clock=Date.now) {
     store.write(token.rev,draft=>{
       const item=draft.pages.find(p=>p.id===token.id)
       if(!item || item.archived) throw new Error('书页已变化')
-      item.notes.push({at:now,text})
+      appendNote(item,{note:text},now,'cat',draft.grant)
     })
   }
   function after(c) {
     const g=gate,now=clock()
+    gate=null
     const token=pendingNote
     pendingNote=null
     if(token) {
@@ -217,7 +171,7 @@ export function createPlugin(home,clock=Date.now) {
       return
     }
     if(!g || g.key!==c.sessionKey) return
-    if(g.expires<=now || c.triggerIsOwner!==true || String(c.triggerUserId)!==g.id) { gate=null; return }
+    if(now<g.at || g.expires<=now || c.triggerIsOwner!==true || String(c.triggerUserId)!==g.id) { gate=null; return }
     if(!Array.isArray(c.messages) || c.messages.some(excludesRecord)) {
       reset()
       return
@@ -237,19 +191,29 @@ export function createPlugin(home,clock=Date.now) {
     if(!b?.enabled || !belongs(b,g.key) || b.rev!==g.rev) return
     const hits=match(b.pages,d)
     if (hits.length>1) {
-      if(hits.length===2 && !hits.some(p=>p.archived) && b.recall) {
+      feedback={rev:b.rev,at:now,text:'暂未写入，版本还分不清'}
+      if(hits.length===2 && !hits.some(p=>p.archived || p.access==='local') && b.recall && !b.grant && ['note','add'].includes(d.op)) {
         choice={key:g.key,rev:b.rev,ids:hits.map(p=>p.id),intent:d,expires:now+5*minute}
       }
       return
     }
     const page=hits[0]
+    if(d.op==='gift') {
+      const origin=match(b.pages,d.from)
+      if(origin.length!==1 || origin[0].archived || !page || page.id===origin[0].id ||
+        page.gifts?.some(x=>x.from===origin[0].id)) return
+      d.fromId=origin[0].id
+    }
+    if(d.op==='offer' && !page?.fold) return
+    if(d.op==='fold' && page?.access==='local') return
     if(page?.archived && d.op!=='restore') return
     if(d.op!=='add' && !page) return
     if(d.op==='add' && page) {
-      if(page.title!==d.title || (d.source && d.source!==page.source)) return
+      if(page.title!==d.title || (d.version && d.version!==page.version) || (d.source && d.source!==page.source)) return
       d={...d,id:page.id,op:'edit',tags:[...new Set([...page.tags,...d.tags])].slice(0,8)}
     } else if(page) d.id=page.id
     const fields=[d.op==='edit'?'add':d.op,d.title,d.version||page?.version||'',d.source||page?.source||'',d.note,d.tags]
+    if(d.fromId || d.scene) fields.push(d.fromId||d.scene)
     const tagFor=id=>fingerprint(b,[id,...fields])
     const existing=page && tagFor(page.id)
     if(existing) {
@@ -259,7 +223,8 @@ export function createPlugin(home,clock=Date.now) {
           x.at<=now && now-x.at<2*minute)) return
     }
     const capture=draft=>{
-      apply(draft,d,now)
+      apply(draft,d,now,'cat')
+      stamp(draft,d.op,now)
       const tag=existing || tagFor(draft.undo.id)
       draft.undo.chatKey=tag
       draft.seen=[{key:tag,at:now},...draft.seen.slice(0,31)]
@@ -283,7 +248,7 @@ export function createPlugin(home,clock=Date.now) {
     const store=db()
     // A disk error can occur after the new book has become authoritative.
     // Revoke pending consent before either operation can commit.
-    if(d.op==='recover'||d.op==='pause'||d.op==='isolate') {
+    if(['recover','pause','isolate','active','quotes','recall','access'].includes(d.op)) {
       reset()
       enroll=null
     }
@@ -302,7 +267,17 @@ export function createPlugin(home,clock=Date.now) {
         if(!pick) return NO_CHANGE
         pick.lastRead=clock()
         selected=pick.id
-      } else apply(b,d,clock())
+      } else if(['pause','recall','active','quotes'].includes(d.op)) {
+        if(d.op!=='pause' && d.value!==false) throw new Error('请在主人私聊重新选择并验证')
+        reduce(b,d.op)
+      } else if(d.op==='dismiss') b.dismissed=true
+      else {
+        if(!['undo','archive','restore','edit','add','note','correct','linkNote','fold','unfold','access','gift','unlink'].includes(d.op))
+          throw new Error('未知操作')
+        const now=clock()
+        apply(b,d,now)
+        stamp(b,d.op,now)
+      }
     })
     reset()
     return {...describe(b),selected}
@@ -311,6 +286,7 @@ export function createPlugin(home,clock=Date.now) {
   function view() {
     const store=db(), b=store.read()
     const result={...describe(b),problem}
+    if(feedback && feedback.rev===b?.rev && clock()-feedback.at<5*minute) result.feedback=feedback.text
     // An inaccessible sidecar must not hide a readable book or offer a repair.
     try { if(b && store.hasDamagedStage()) result.canIsolate=true }
     catch { result.problem=true }
@@ -323,7 +299,8 @@ export function createPlugin(home,clock=Date.now) {
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},
     hooks:{
-      onBeforeWake(c){ try { return wake(c) } catch { problem=true; reset(); return {} } },
+      onMessage:incoming,
+      onBeforeWake(c){ try { return wake(c) } catch { problem=true; cancel(); return {} } },
       onAfterReply(c){ try { after(c) } catch { problem=true; reset() } }
     },
     setupGuide:()=>({

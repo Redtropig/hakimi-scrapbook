@@ -13,7 +13,8 @@ let time=Date.UTC(2026,2,6,12)
 const app=createPlugin(home,()=>time)
 const sessionKey='qq:private:11001'
 app.commands['/私藏']({kind:'private',userId:11001,isOwner:true,sessionKey,args:'开启'})
-app.hooks.onBeforeWake({sessionKey,isOwnerSession:true,recentUserText:'试听'})
+app.hooks.onMessage({sessionKey,userId:11001,isOwner:true,kind:'private',text:'试听',rawText:'试听'})
+app.hooks.onBeforeWake({sessionKey,isOwnerSession:true,reason:'private',unreadCount:1,recentUserText:'试听'})
 const update=payload=>app.actions.change.run({payload:{...payload,rev:app.actions.view.run({}).rev}})
 const first=update({op:'add',title:'电车在云里转弯',kind:'音乐',author:'晴岛乐团',version:'录音室版',
   tags:['夜车','玻璃窗'],note:'前奏那两下像电车过弯。我想坐过站了。'})

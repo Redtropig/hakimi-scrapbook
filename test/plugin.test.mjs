@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { fingerprint } from '../extensions/hakimi-scrapbook/storage.mjs'
+import { fingerprint, storage } from '../extensions/hakimi-scrapbook/storage.mjs'
 const api=await import('../extensions/hakimi-scrapbook/plugin.mjs').catch(e=>{
   if(e.code!=='ERR_MODULE_NOT_FOUND') throw e
   return {}
@@ -25,12 +25,20 @@ function app(t) {
   const view=()=>p.actions.view.run({})
   const action=(op,data={})=>p.actions.change.run({payload:{op,rev:view().rev,...data}})
   const start=(opts={})=>p.commands['/私藏']({...owner,args:'开启',...opts})
-  const wake=(q,more={})=>p.hooks.onBeforeWake({...awake,recentUserText:q,...more})
+  const wake=(q,more={})=>{
+    p.hooks.onMessage({...owner,text:q,rawText:q,...more})
+    return p.hooks.onBeforeWake({...awake,unreadCount:1,recentUserText:q,...more})
+  }
+  // Simulate an earlier installation with the original, narrow recall grant.
+  function legacy() {
+    const db=storage(home)
+    db.write(view().rev,b=>{b.recall=true; if(b.schema===2) b.legacy=true})
+  }
   const send=(s,more={})=>p.hooks.onAfterReply({...sent,messages:[s],...more})
   function enable() { start(); wake('你好') }
   function chat(q,r) { const hint=wake(q); send(r); return hint }
   const dir=path.join(home,'hakimi-scrapbook')
-  return {view,action,start,wake,send,enable,chat,p,dir,advance:ms=>{time+=ms}}
+  return {legacy,view,action,start,wake,send,enable,chat,p,dir,advance:ms=>{time+=ms}}
 }
 const demo={title:'松涛',author:'晚风',version:'录音室版',kind:'音乐',tags:['海边'],note:'我喜欢开场的短笛。'}
 test('仅主人 QQ 私聊可绑定，需要明确指令及后续主人唤醒双重确认',t=>{
@@ -88,7 +96,7 @@ test('卡片回忆需独立授权，只带一个标题，不带批注、来源�
   const a=app(t);a.enable()
   a.action('add',demo)
   assert.doesNotMatch(JSON.stringify(a.wake('翻翻私藏 海边')),/松涛/)
-  a.action('recall',{value:true})
+  a.legacy()
   const peek=a.wake('翻翻私藏 海边')
   assert.match(peek.extraPrompt,/松涛/)
   assert.doesNotMatch(peek.extraPrompt,/短笛|晚风/)
@@ -100,7 +108,7 @@ test('卡片回忆需独立授权，只带一个标题，不带批注、来源�
   assert.equal(a.action('draw').selected,undefined)
 })
 test('两版冲突不自动写，下一次普通唤醒才提示，二选一能精确落笔',t=>{
-  const a=app(t);a.enable();a.action('recall',{value:true})
+  const a=app(t);a.enable();a.legacy()
   a.action('add',demo)
   a.action('add',{...demo,version:'现场版',note:''})
   a.chat('最近又听到《松涛》','给这页添一句：喜欢这个间奏')
@@ -113,7 +121,7 @@ test('两版冲突不自动写，下一次普通唤醒才提示，二选一能�
 test('备份可预览，恢复须确认，暂停时拒绝写入，重新开启不自动恢复回忆',t=>{
   const a=app(t);a.enable()
   a.action('add',demo)
-  a.action('recall',{value:true})
+  a.legacy()
   a.action('backup')
   const peek=a.p.actions.preview.run({payload:{name:'snapshot'}})
   a.action('add',{title:'牧歌'})
@@ -138,7 +146,7 @@ test('页面身份冲突或危险链接不能偷偷改掉原卡片',t=>{
 })
 
 test('在同一对话中刚翻出的页可接着写，超时或换话题不串页',t=>{
-  const a=app(t);a.enable();a.action('add',demo);a.action('recall',{value:true})
+  const a=app(t);a.enable();a.action('add',demo);a.legacy()
   a.chat('翻翻私藏 海边','开头的笛子很好听')
   a.chat('这页有什么新感受','给这页添一句：中间的贝斯好低')
   assert.equal(a.view().pages[0].notes.length,2)
@@ -156,7 +164,7 @@ test('同一首歌的新版本没有明确指名时不改变旧页，含未公�
   assert.equal(a.view().pages.length,0)
 })
 test('新版本的自述不会被本轮的原版提示覆盖，归档不经澄清泄露',t=>{
-  const a=app(t);a.enable();a.action('add',demo);a.action('recall',{value:true})
+  const a=app(t);a.enable();a.action('add',demo);a.legacy()
   a.chat('《松涛》','《松涛》现场版，收进册子')
   assert.equal(a.view().pages.length,2)
   const id=a.view().pages.find(p=>p.version==='现场版').id
@@ -177,7 +185,7 @@ const titleBubble='《海边的树》收进册子，贴个初夏。'
 const noteBubble='批注：低音像脚下的潮声。'
 test('只有损坏暂存册提示隔离，隔离不改书页、撤销或回忆，不接旧批注',t=>{
   const a=app(t);a.enable()
-  a.action('recall',{value:true})
+  a.legacy()
   a.chat('听歌',titleBubble)
   const original=a.view()
   assert.ok(!original.canIsolate)
@@ -247,7 +255,7 @@ test('备份故障不放宽五秒、身份、会话和版本限制，收藏未�
   assert.equal(first.view().pages[0].notes.length,0)
   for(const interrupt of [
     a=>a.advance(5001),a=>a.wake('新的话题'),a=>a.wake('路过',{sessionKey:'qq:group:22002',isOwnerSession:false}),
-    a=>a.send(noteBubble,{triggerUserId:'22002'}),a=>a.send('嗯'),a=>a.action('recall',{value:true})
+    a=>a.send(noteBubble,{triggerUserId:'22002'}),a=>a.send('嗯'),a=>a.action('pause')
   ]){
     const a=app(t);a.enable()
     splitAtFault(t,a)
@@ -289,7 +297,7 @@ test('超时、插话、换会话、错身份、页面改动或不安全的内�
     ()=>a.advance(5001),()=>a.wake('再听一首'),()=>a.send('嗯嗯'),
     ()=>a.send(noteBubble,{sessionKey:'qq:group:11001'}),
     ()=>a.send(noteBubble,{triggerIsOwner:false}),()=>a.send(noteBubble,{triggerUserId:'22002'}),
-    ()=>a.action('recall',{value:true}),()=>a.send('批注：未发布的录音'),
+    ()=>a.action('recall',{value:false}),()=>a.send('批注：未发布的录音'),
     ()=>a.send('批注：同学的邮箱 fake@example.invalid'),()=>a.send('批注：给《另一首》写的短评'),
     ()=>a.send('',{messages:[noteBubble,'转发一下']})
   ]) {
@@ -341,7 +349,7 @@ test('撤销只释放该次聊天操作，新唤醒可重试，无新唤醒的�
 test('重名且版本不足以区分时放弃澄清，不用作者代替版本或猜选书页',t=>{
   for(const versions of [['',''],['现场版','现场版'],['Ａ版','a版']]){
     const a=app(t);a.enable()
-    a.action('recall',{value:true})
+    a.legacy()
     for(const [i,author] of ['暮春','知秋'].entries()) a.action('add',{title:'微光',author,version:versions[i]})
     a.chat('听《微光》','给这页添一句：尾奏很好听')
     assert.doesNotMatch(JSON.stringify(a.wake('刚才的呢')),/暮春|知秋|前者|后者/)
@@ -351,7 +359,7 @@ test('重名且版本不足以区分时放弃澄清，不用作者代替版本�
 })
 test('单页缺版本时仅提供版本和占位词，不向模型透露作者、批注或来源',t=>{
   const a=app(t);a.enable()
-  a.action('recall',{value:true})
+  a.legacy()
   a.action('add',{title:'微光',author:'暮春',source:'NCM:1234'})
   a.action('add',{title:'微光',author:'知秋',version:'现场版'})
   for(const choice of ['前者','后者','后者']){
@@ -366,7 +374,7 @@ test('单页缺版本时仅提供版本和占位词，不向模型透露作者�
 test('恢复提交后若轮换失败，恢复前的旧开启请求不能解除暂停',t=>{
   const a=app(t);a.enable();a.action('backup')
   a.action('add',demo)
-  a.action('recall',{value:true})
+  a.legacy()
   a.start()
   const name='snapshot'
   const {ticket}=a.p.actions.preview.run({payload:{name}})
@@ -405,10 +413,15 @@ test('旧版无页面编号的去重记录在两分钟内生效，过期后允�
 
 // A valid old-format book at the byte boundary. Use real notes, no padding fields.
 function fullBook(t) {
-  const a=app(t);a.enable();a.action('add',demo);a.action('recall',{value:true})
+  const a=app(t);a.enable();a.action('add',demo);a.legacy()
   const f=path.join(a.dir,'book.json')
   const b=JSON.parse(fs.readFileSync(f))
   delete b.rollbackRev
+  b.schema=1
+  delete b.last
+  delete b.legacy
+  delete b.pages[0].by
+  b.pages[0].notes=b.pages[0].notes.map(({at,text})=>({at,text}))
   for(let i=0;i<70;i++) {
     b.pages.push({...b.pages[0],id:randomUUID(),title:'练习曲'+i,
       notes:Array.from({length:120},()=>({at:b.updated,text:'弦'}))})
@@ -430,7 +443,7 @@ test('旧册恰好四兆时允许在面板关闭回忆、暂停，也可由主�
   assert.equal(a.action('recall',{value:false}).recall,false)
   assert.equal(a.action('pause').enabled,false)
   a.enable()
-  a.action('recall',{value:true})
+  a.legacy()
   a.start({args:'暂停'})
   assert.equal(a.view().enabled,false)
   assert.equal(a.view().recall,false)
@@ -465,7 +478,7 @@ test('容量拒绝不会轮换旧备份或生成未完成的恢复文件',t=>{
 })
 test('真正的磁盘故障不能伪报暂停成功，私聊不回传故障详情',t=>{
   const a=app(t);a.enable()
-  a.action('recall',{value:true})
+  a.legacy()
   const rename=fs.renameSync
   const fault=t.mock.method(fs,'renameSync',(src,dest)=>{
     if(dest===path.join(a.dir,'book.json')) throw new Error('private path')
