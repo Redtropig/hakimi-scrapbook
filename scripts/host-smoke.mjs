@@ -86,6 +86,17 @@ try {
   assert.deepEqual(fs.readFileSync(file('interrupted')),broken)
   assert.deepEqual(await action('view'),resumed)
   fs.renameSync(file('interrupted'),file('first-preserved'))
+  // A readable copy with the same revision but different content must not rotate.
+  const mismatch=Buffer.from(JSON.stringify({...JSON.parse(original),recall:false}))
+  fs.writeFileSync(file('rollback'),mismatch)
+  assert.equal((await action('view')).canIsolate,true)
+  const isolation=await action('preview',{name:'current'})
+  assert.deepEqual(fs.readFileSync(file('rollback')),mismatch)
+  await action('change',{op:'isolate',ticket:isolation.ticket})
+  assert.deepEqual(fs.readFileSync(file('interrupted')),mismatch)
+  assert.deepEqual(fs.readFileSync(file('book')),original)
+  assert.deepEqual(await action('view'),resumed)
+  fs.renameSync(file('interrupted'),file('mismatch-preserved'))
   const before=await action('change',{op:'add',rev:resumed.rev,title:'渡轮'})
   const name='previous'
   fs.writeFileSync(file('rollback'),broken)

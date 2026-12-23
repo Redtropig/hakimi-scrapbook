@@ -163,7 +163,7 @@ test('已有损坏副本不会被再次恢复覆盖，拒绝从非普通文件�
   fs.mkdirSync(file)
   assert.throws(()=>s.preview('snapshot'))
 })
-test('普通修改可以赋值为假，恢复流程遇到无关的暂存册拒绝覆盖',t=>{
+test('普通修改可以赋值为假，暂存版本失配时拒绝自动切换和写入，预览不改文件',t=>{
   const {s,dir,current}=threeVersions(t)
   const next=s.write(current.rev,b=>b.enabled=false)
   assert.equal(s.read().enabled,false)
@@ -171,8 +171,16 @@ test('普通修改可以赋值为假，恢复流程遇到无关的暂存册拒�
   const contents=fs.readFileSync(previous)
   // Ordinary writes now also stage the prior revision. Use an older, unrelated
   // snapshot here, not a byte-for-byte copy of the legitimate rollback target.
-  fs.copyFileSync(path.join(dir,'snapshot.json'),path.join(dir,'rollback.json'))
-  assert.throws(()=>s.preview('previous'),/恢复中的备份/)
+  const pending=path.join(dir,'rollback.json')
+  fs.copyFileSync(path.join(dir,'snapshot.json'),pending)
+  const bytes=fs.readFileSync(pending)
+  for(const op of [()=>s.bind(key),()=>s.backup(next.rev),()=>s.write(next.rev,b=>{b.enabled=true})]) {
+    assert.throws(op,/恢复中的备份/)
+  }
+  const info=s.preview('previous')
+  assert.equal(info.staged,false)
+  assert.equal(info.canIsolate,true)
+  assert.deepEqual(fs.readFileSync(pending),bytes)
   assert.equal(s.read().rev,next.rev)
   assert.deepEqual(fs.readFileSync(previous),contents)
 })
@@ -422,8 +430,8 @@ test('隔离和恢复的确认不能互换，文件变化、跨册或目标已�
   fs.writeFileSync(file('snapshot'),JSON.stringify(foreign))
   assert.throws(()=>s.preview('snapshot'),/跨册/)
 })
-test('正常轮换、无关的有效暂存册、不可读原册和非普通文件均不可单独隔离',t=>{
-  for(const which of ['none','previous','snapshot','invalidBook','directory']) {
+test('正常轮换、不可读原册和非普通文件均不可单独隔离',t=>{
+  for(const which of ['none','previous','book','invalidBook','directory']) {
     const {s,file,read}=brokenStage(t)
     if(which==='invalidBook') fs.writeFileSync(file('book'),'{')
     else if(which==='none'||which==='directory') {
@@ -434,7 +442,71 @@ test('正常轮换、无关的有效暂存册、不可读原册和非普通文�
     assert.throws(()=>s.isolate('invented'))
     assert.equal(fs.existsSync(file('interrupted')),false)
     if(which==='directory') assert.throws(()=>s.preview('snapshot'),/存储位置/)
-    if(which==='previous'||which==='snapshot') assert.deepEqual(read('rollback'),read(which))
+    if(which==='previous'||which==='book') {
+      assert.equal(s.hasDamagedStage(),false)
+      assert.deepEqual(read('rollback'),read(which))
+    }
+  }
+})
+test('旧版、异册和同版本不同内容的暂存副本可单独隔离，原册与备份逐字节不变',t=>{
+  for(const kind of ['old','foreign','diverged']) {
+    const {s,open,file,read,current}=brokenStage(t)
+    const copy=kind==='foreign' ? setup(t).open().bind('qq:private:22002') : {...current,recall:!current.recall}
+    const stage=kind==='old' ? read('snapshot') : Buffer.from(JSON.stringify(copy))
+    fs.writeFileSync(file('rollback'),stage)
+    const originals=()=>['book','previous','snapshot'].map(read)
+    const before=originals()
+    assert.equal(s.hasDamagedStage(),true)
+    assert.throws(()=>s.write(current.rev,b=>{b.enabled=false}),/恢复中的备份/)
+    const {ticket}=s.preview('current')
+    assert.deepEqual(read('rollback'),stage)
+    assert.deepEqual(originals(),before)
+    assert.deepEqual(open().isolate(ticket),current)
+    assert.deepEqual(originals(),before)
+    assert.deepEqual(read('interrupted'),stage)
+    assert.equal(fs.existsSync(file('rollback')),false)
+    assert.equal(s.hasDamagedStage(),false)
+    assert.equal(s.write(current.rev,b=>{b.enabled=false}).enabled,false)
+    assert.deepEqual(read('interrupted'),stage)
+  }
+})
+test('异册暂存文件只能保全，恢复仅取指定的同册备份',t=>{
+  for(const name of ['previous','snapshot']) {
+    const foreign=JSON.stringify(setup(t).open().bind('qq:private:22002'))
+    const {s,read,file,current}=brokenStage(t,Buffer.from(foreign))
+    const original=read('book')
+    const source=JSON.parse(read(name))
+    source.pages.push({id:source.rev,kind:'影片',title:'渡口',tags:[],notes:[],author:'',version:'',
+      source:'',created:1,lastRead:1,archived:false})
+    fs.writeFileSync(file(name),foreign)
+    assert.throws(()=>s.preview(name),/跨册/)
+    fs.writeFileSync(file(name),JSON.stringify(source))
+    const preview=s.preview(name)
+    assert.equal(preview.count,1)
+    assert.equal(preview.canIsolate,true)
+    assert.equal(preview.staged,false)
+    const b=s.restore(name,preview.ticket)
+    assert.deepEqual(b.pages,source.pages)
+    assert.equal(b.binding,current.binding)
+    assert.equal(b.enabled,false)
+    assert.equal(b.recall,false)
+    assert.deepEqual(read('previous'),original)
+    assert.equal(read('interrupted').toString(),foreign)
+  }
+})
+test('失配副本在预览后发生变化或变回健康版本，旧确认不能隔离或恢复',t=>{
+  for(const replacement of ['changed','healthy']) {
+    const {s,read,file,current}=brokenStage(t)
+    fs.copyFileSync(file('snapshot'),file('rollback'))
+    const keep=s.preview('current'), restore=s.preview('previous')
+    const next=replacement==='healthy'?current:{...current,enabled:false}
+    fs.writeFileSync(file('rollback'),JSON.stringify(next))
+    const images=()=>['book','previous','snapshot','rollback'].map(read)
+    const before=images()
+    assert.throws(()=>s.isolate(keep.ticket))
+    assert.throws(()=>s.restore('previous',restore.ticket),/预览/)
+    assert.deepEqual(images(),before)
+    assert.equal(fs.existsSync(file('interrupted')),false)
   }
 })
 test('隔离或恢复期间改名失败，原册、暂存原件和原回退版仍在',t=>{
