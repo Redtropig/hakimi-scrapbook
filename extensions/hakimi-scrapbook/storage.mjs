@@ -25,6 +25,7 @@ const hash=s=>createHash('sha256').update(s).digest('hex')
 const validId=s=>typeof s==='string' && /^[0-9a-f-]{36}$/.test(s)
 const digest=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
 const date=n=>Number.isSafeInteger(n) && n>=0 && n<8640000000000000
+const day=86_400_000
 function diskIssue(error) {
   switch(error?.code) {
     case 'ENOSPC': case 'EDQUOT': return '空间不足'
@@ -90,6 +91,7 @@ function validate(b) {
   if(b.schema===2) check(!b.recall || b.legacy || b.grant)
   if(b.last!==undefined) check(date(b.last.at) && ['收下一页','添一句','添追评','整理','折角','递出','回礼','撤销'].includes(b.last.kind))
   check(b.dismissed===undefined || b.dismissed===true)
+  check(b.metered===undefined || b.metered===true)
   check(Array.isArray(b.pages) && b.pages.length<=2000 && new Set(b.pages.map(p=>p.id)).size===b.pages.length)
   const ids=new Set(b.pages.map(p=>p.id))
   for(const p of b.pages) page(p,ids,b.schema===2)
@@ -160,7 +162,7 @@ export function storage(home) {
   function read() {
     const s=raw('book')
     if(s===null) {
-      check(!['snapshot','previous','rollback','interrupted','damaged'].some(n=>inspect(file(n))),
+      check(!['snapshot','previous','rollback','interrupted','damaged','rhythm'].some(n=>inspect(file(n))),
         '册子缺失，请先从备份恢复')
       return null
     }
@@ -237,9 +239,24 @@ export function storage(home) {
     return withRotation(()=>{
       let b=read()
       if(approval) check(approval.rev===(b?.rev??null),'册子刚有变化，请重新验证')
+      let initialize=false
+      const grant=d=>{
+        approval.apply(d)
+        if(d.grant && !d.metered) {
+          initialize=!inspect(file('rhythm'))
+          d.metered=true
+        }
+      }
+      // Commit consent first. Interruption here leaves automatic hints OFF.
+      function activated(next) {
+        if(initialize) replace('rhythm',JSON.stringify({
+          v:1,book:fingerprint(next,'rhythm'),at:next.grant.at,until:0,items:[]
+        }))
+        return next
+      }
       if(b) {
         check(belongs(b,key),'请检查原有绑定')
-        if(approval) return change(b,approval.apply,{keepPrevious:!b.enabled && !approval.migrate})
+        if(approval) return activated(change(b,grant,{keepPrevious:!b.enabled && !approval.migrate}))
         if(b.enabled) return b
         return change(b,next=>{ next.enabled=true },{keepPrevious:true})
       }
@@ -249,10 +266,10 @@ export function storage(home) {
       if(approval) {
         b.schema=2
         b.dismissed=true
-        approval.apply(b)
+        grant(b)
       }
       replace('book',encode(b))
-      return b
+      return activated(b)
     })
   }
   function current(rev) {
@@ -334,8 +351,43 @@ export function storage(home) {
       previous?.identity,preserved?.identity]))
     return {data,b,damaged:!!active && !b,pending:!!pending && !verified,staged,ticket}
   }
+  // This small journal never rotates a book backup and never participates in undo.
+  function rhythm(b) {
+    const f=inspect(file('rhythm'))
+    check(b.metered && f && f.size<=2048,'限频记录不可用，自动候选已暂停')
+    const r=JSON.parse(raw('rhythm'))
+    check(r?.v===1 && r.book===fingerprint(b,'rhythm') && date(r.at) && date(r.until))
+    check(Array.isArray(r.items) && r.items.length<=7 && r.items.every(x=>digest(x.key) &&
+      date(x.at) && x.at<=r.at && x.at+day<=r.until))
+    return r
+  }
+  function reserve(rev,now,ids) {
+    return underLock(()=>{
+      const b=current(rev)
+      if(!b.enabled || !b.grant || !date(now)) return null
+      const r=rhythm(b)
+      if(now<r.at || now<b.grant.at || inspect(file('rollback'))) return null
+      if(ids && now<r.until) return null
+      const items=r.items.filter(x=>now-x.at<7*day)
+      let id=null
+      if(ids) {
+        if(items.length>=7) return null
+        const keys=new Set(items.map(x=>x.key))
+        const marks=new Map(b.pages.map(p=>[p.id,fingerprint(b,[p.title,p.version]
+          .map(s=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'')))]))
+        id=ids.find(x=>marks.has(x) && !keys.has(marks.get(x)))
+        if(!id) return null
+        items.push({key:marks.get(id),at:now})
+      }
+      const until=Math.max(r.until,now+day)
+      check(date(until))
+      replace('rhythm',JSON.stringify({v:1,book:r.book,at:now,until,items}))
+      return id || true
+    })
+  }
   return {
-    read,bind,belongs:key=>belongs(read(),key),
+    read,bind,belongs:key=>belongs(read(),key),reserve,
+    available:b=>{ try { return !!rhythm(b) } catch { return false } },
     // A read-only UI hint. Isolation always rechecks both files under lock.
     hasDamagedStage() {
       ensure()
@@ -362,6 +414,8 @@ export function storage(home) {
       check(s.ticket===ticket,'请重新预览备份')
       const next={...s.data,rev:randomUUID(),updated:Date.now()}
       reduce(next,'pause')
+      // A restored image is never evidence that a previous allowance was unused.
+      if(s.b?.metered && !next.metered && next.schema===2) next.metered=true
       delete next.rollbackRev
       if(s.b) return commit(s.b,next,{isolate:s.pending,staged:s.staged})
       const data=encode(next)

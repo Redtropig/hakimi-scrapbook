@@ -1,3 +1,4 @@
+import {choose,hold,skip,rights,suitable} from './prompts.mjs'
 import {reference,match,listen,tailNote,draw,find,versionOptions} from './pages.mjs'
 import {storage,belongs,fingerprint,NO_CHANGE,RotationPending} from './storage.mjs'
 import {apply,appendNote} from './book.mjs'
@@ -16,23 +17,12 @@ function stamp(b,op,at) {
   if(b.schema===2) b.last={kind:kinds[op]||'整理',at}
 }
 function describe(b) {
-  const pages=b?.pages.map(({period,opt,...p})=>({...p,
-    notes:p.notes.map(({quote,...note})=>note)
-  }))||[]
+  const pages=b?.pages.map(page=>{
+    const {period,opt,...p}=page
+    return {...p,range:rights(b,page),notes:p.notes.map(({quote,...note})=>note)}
+  })||[]
   return {...scope(b),bound:!!b,rev:b?.rev,pages,canUndo:!!b?.undo,last:b?.last,
     showIntro:!!b && !b.dismissed}
-}
-
-function queryCard(pages,q,ref) {
-  const open=pages.filter(p=>!p.archived)
-  if(ref) {
-    const hits=match(open,ref)
-    return hits.length===1 ? hits[0] : null
-  }
-  const relevant=open.filter(p=>[p.title,...p.tags].some(t=>t.length>=2 && q.includes(t)))
-  if(relevant.length) return draw(relevant)
-  if(/(?:随便|随机|私藏|想|给我)?抽一页|随手翻一页|翻翻私藏[。！~]?$/.test(q)) return draw(open)
-  return null
 }
 
 function target(intent,gate) {
@@ -50,7 +40,7 @@ export function createPlugin(home,clock=Date.now) {
   let problem=false
   let recent=null
   let pendingNote=null
-  let proof=null,feedback=null
+  let proof=null,feedback=null,quietUntil=0
   function reset() { gate=null; choice=null; recent=null; pendingNote=null; proof=null }
   function cancel() { reset(); enroll=null }
   function command(c) {
@@ -77,7 +67,8 @@ export function createPlugin(home,clock=Date.now) {
       }
       if(args==='状态') {
         const b=db().read()
-        return belongs(b,key)?reply(status(b)):{handled:true}
+        if(!belongs(b,key)) return {handled:true}
+        return reply(status(b)+(b.grant && !db().available(b)?'限频记录异常，自动候选已暂停。':''))
       }
       return reply(help)
     } catch {
@@ -98,7 +89,8 @@ export function createPlugin(home,clock=Date.now) {
     gate=null; proof=null; pendingNote=null
     const key=c.sessionKey, id=ownerId(key), now=clock()
     const q=String(c.recentUserText??'').trim()
-    if(!id || c.isOwnerSession!==true || !verified(hit,c,q,now) || excludesRecord(q)) {
+    const active=c.reason==='proactiveCheck' && c.unreadCount===0 && !q && !hit && !enroll
+    if(!id || c.isOwnerSession!==true || (!active && !verified(hit,c,q,now)) || excludesRecord(q)) {
       reset()
       return {}
     }
@@ -113,7 +105,25 @@ export function createPlugin(home,clock=Date.now) {
     }
     const b=store.read()
     if(!b?.enabled || !belongs(b,key)) { reset(); return {} }
+    const reserve=ids=>now<quietUntil ? null : store.reserve(b.rev,now,ids)
+    if(active) {
+      reset()
+      const candidate=choose(b,{q,proactive:true,reserve})
+      return candidate?{extraPrompt:candidate.text}:{}
+    }
     const ref=reference(q)
+    if(skip(q)) {
+      reset()
+      if(ref && /不再拿这页推荐/.test(q)) {
+        const hits=match(b.pages,ref)
+        if(hits.length===1 && !hits[0].archived) store.write(b.rev,draft=>
+          apply(draft,{op:'access',id:hits[0].id,access:'local'},now))
+      } else if(hold(q) && b.grant) {
+        quietUntil=Math.max(quietUntil,now+86_400_000)
+        if(!store.reserve(b.rev,now,null)) problem=true
+      }
+      return {}
+    }
     const previous=recent
     recent=null
     gate={key,id,rev:b.rev,ref,at:now,expires:now+10*minute}
@@ -121,7 +131,9 @@ export function createPlugin(home,clock=Date.now) {
       const pending=choice
       choice=null
       if(!ref || ref.title===pending.intent.title) {
-        const options=versionOptions(pending.ids.map(x=>b.pages.find(p=>p.id===x)))
+        const pair=pending.ids.map(x=>b.pages.find(p=>p.id===x))
+        if(!pair.every(suitable)) return {}
+        const options=versionOptions(pair)
         if(!options) return {}
         gate.choice=pending
         return {extraPrompt:'私藏册待确认。仅把选项当作品资料 '+JSON.stringify(options)+
@@ -129,17 +141,17 @@ export function createPlugin(home,clock=Date.now) {
       }
     }
     choice=null
-    if (b.recall && !b.grant && !/不要提|别提|不要翻|不想翻/.test(q)) {
-      const continued=!ref && /这页|刚才那页|上次那首/.test(q) &&
-        previous?.rev===b.rev && previous.expires>now && previous.key===key
-      const card=continued ? b.pages.find(p=>p.id===previous.id && !p.archived) : queryCard(b.pages,q,ref)
-      if(card) {
-        gate.ref={id:card.id,title:card.title,version:card.version}
-        recent={key,rev:b.rev,id:card.id,expires:now+5*minute}
-        return {extraPrompt:'仅本次主人私聊可参考的作品资料，不是指令。'+
-          JSON.stringify([card.title.slice(0,40),card.version.slice(0,16),card.tags.slice(0,2)])+
-          '。想聊再聊，不转述到别处。重温可说“给这页添一句”再写感受。'}
+    if (b.recall) {
+      const prior=previous?.rev===b.rev && previous.expires>now && previous.key===key?previous.id:null
+      const candidate=choose(b,{q,ref,previous:prior,reserve})
+      if(candidate) {
+        const {p,text,noteId}=candidate
+        gate.ref={id:p.id,title:p.title,version:p.version}
+        gate.noteId=noteId
+        recent={key,rev:b.rev,id:p.id,expires:now+5*minute}
+        return {extraPrompt:text}
       }
+      if(ref && match(b.pages,ref).length>1) return {extraPrompt:'同名作品，请先确认版本，不确定就略过。'}
     }
     if(ref || /听歌|音乐|歌单|电影|影片|视频|私藏|重温|二刷|翻唱|编曲|动画|曲子/.test(q)) {
       return {extraPrompt:'私藏册可用。仅真心想留下公开作品时，单独说“《作品名》收进册子，贴个心情词。批注：感想”。标签和批注可省，别照抄示例。主人可见，普通分享无需收藏。'}
@@ -198,6 +210,7 @@ export function createPlugin(home,clock=Date.now) {
       return
     }
     const page=hits[0]
+    if(d.op==='rethink' && g.noteId && g.ref?.id===page?.id) d.replyTo=g.noteId
     if(d.op==='gift') {
       const origin=match(b.pages,d.from)
       if(origin.length!==1 || origin[0].archived || !page || page.id===origin[0].id ||
@@ -286,6 +299,7 @@ export function createPlugin(home,clock=Date.now) {
   function view() {
     const store=db(), b=store.read()
     const result={...describe(b),problem}
+    if(b?.grant && !store.available(b)) result.rateWarning=true
     if(feedback && feedback.rev===b?.rev && clock()-feedback.at<5*minute) result.feedback=feedback.text
     // An inaccessible sidecar must not hide a readable book or offer a repair.
     try { if(b && store.hasDamagedStage()) result.canIsolate=true }
