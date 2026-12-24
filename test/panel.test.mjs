@@ -39,6 +39,15 @@ async function panel(seed=initial) {
   return {$,deliver,out}
 }
 
+test('从设置查看模式时说明无需重选、重新验证的影响和关闭方法，不提交变更',async()=>{
+  const {$,out}=await panel({...initial,recall:true,active:false,mode:'推荐'})
+  $('prefs').onclick()
+  button($('fields'),'在 QQ 里选择模式').onclick()
+  const text=walk($('fields')).map(e=>e.textContent).join('')
+  assert.match(text,/推荐.*无需重选/)
+  assert.match(text,/验证.*开启主动候选.*\/私藏 关闭主动/)
+  assert.equal(out.length,0)
+})
 test('修改作品和改字都使用打开表单时的修订号',async()=>{
   for(const action of ['edit','correct']) {
     const {$,deliver,out}=await panel()

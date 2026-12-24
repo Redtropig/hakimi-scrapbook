@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import {randomUUID} from 'node:crypto'
 import {fixture} from '../scripts/fixture.mjs'
 
 const first='《山岚邮局》现场版收进册子，贴个散步。'
@@ -12,6 +13,152 @@ function request(a,q='听歌') {
   assert.match(token,/^[\da-f-]{36}$/)
   return token
 }
+
+function verifyQuotes(a) {
+  a.cmd('推荐带旧评',{verifiedOwnerInput:true})
+  a.message('确认')
+  assert.deepEqual(a.before('确认',{replyDeliveryAvailable:true}),{})
+  assert.equal(a.view().mode,'推荐带旧评')
+}
+function named(a,q=ref) {
+  a.message(q)
+  return a.before(q,{replyDeliveryAvailable:true}).extraPrompt||''
+}
+
+test('授权前发起的逐泡短评迟到，可以留在本机但不能借用新授权',t=>{
+  const a=fixture(t)
+  a.enable('推荐')
+  a.chat('听歌',first)
+  a.ask(ref)
+  const delayed='给'+ref+'添一句：远处有晚钟。'
+  verifyQuotes(a)
+  a.ask('下一轮私聊')
+  a.send(delayed)
+  assert.equal(a.view().pages[0].notes.at(-1).text,'远处有晚钟。')
+  a.again()
+  for(const hint of [a.ask(ref),named(a)]) {
+    assert.match(hint,/山岚邮局/)
+    assert.doesNotMatch(hint,/远处有晚钟|旧评/)
+  }
+  a.delivered(request(a,ref),['给这页添一句：新听到了笛声。'])
+  assert.match(named(a),/新听到了笛声/)
+})
+test('旧宿主补记和改口始终只留本地，支持回执后也不追溯',t=>{
+  for(const messages of [[first+'批注：有晚钟。'],[first,'批注：有晚钟。'],[first,'给'+ref+'改个口：有晚钟。']]) {
+    const a=fixture(t)
+    verifyQuotes(a)
+    a.chat('听歌',messages[0])
+    if(messages.length===2) {
+      if(messages[1].startsWith('批注')) a.send(messages[1])
+      else a.chat(ref,messages[1])
+    }
+    assert.equal(a.view().pages[0].notes.at(-1).text,'有晚钟。')
+    a.again()
+    assert.doesNotMatch(named(a),/有晚钟|旧评/)
+  }
+})
+test('已核验的短评仍要求本轮主人有回执资格，旧宿主只能得到基础资料',t=>{
+  const a=fixture(t)
+  verifyQuotes(a)
+  const token=request(a)
+  a.delivered(token,[first+'批注：听见落雨。'])
+  a.again()
+  assert.match(named(a),/听见落雨/)
+  const oldHost=a.ask(ref)
+  assert.match(oldHost,/山岚邮局/)
+  assert.doesNotMatch(oldHost,/听见落雨|旧评/)
+  assert.ok(!fs.readFileSync(a.file('book'),'utf8').includes(token))
+  a.message(ref)
+  assert.deepEqual(a.before(ref,{replyDeliveryAvailable:false}),{})
+  a.cmd('关闭旧评')
+  verifyQuotes(a)
+  assert.doesNotMatch(named(a),/听见落雨/)
+})
+
+test('升级时不改写旧册，旧格式授权标记不能证明短评来自已送达的那一轮',t=>{
+  const a=fixture(t)
+  a.enable('推荐')
+  a.chat('听歌',first+'批注：旧时的铃声。')
+  // 0.2.0 and 0.2.1 wrote identical markers for both kinds of notification.
+  const path=a.file('book')
+  const old=JSON.parse(fs.readFileSync(path))
+  old.grant.quote=randomUUID()
+  old.grant.since=old.grant.at
+  old.pages[0].notes[0].quote=old.grant.quote
+  const original=JSON.stringify(old)
+  fs.writeFileSync(path,original)
+  a.again()
+  const view=a.view()
+  assert.equal(view.mode,'推荐')
+  assert.equal(view.quotes,false)
+  assert.equal(view.active,true)
+  assert.match(a.cmd('状态'),/重新验证/)
+  assert.equal(view.pages[0].notes[0].text,'旧时的铃声。')
+  assert.ok(!JSON.stringify(view).includes(old.grant.quote))
+  const hint=named(a)
+  assert.match(hint,/山岚邮局/)
+  assert.doesNotMatch(hint,/旧时的铃声|旧评/)
+  assert.equal(fs.readFileSync(path,'utf8'),original)
+  a.delivered(request(a,ref),['给这页添一句：重验之前。'])
+  assert.doesNotMatch(named(a),/重验之前/)
+  a.cmd('关闭主动')
+  verifyQuotes(a)
+  assert.equal(a.view().active,false,'重验旧评不重开已关闭的主动候选')
+  assert.doesNotMatch(named(a),/旧时的铃声|重验之前|旧评/)
+  a.delivered(request(a,ref),['给这页改个口：现在像钟摆。'])
+  const updated=named(a)
+  assert.match(updated,/现在像钟摆/)
+  assert.doesNotMatch(updated,/旧时的铃声/)
+})
+
+test('旧宿主说明回执要求，不会创建申请、替换现有选择或中断基本推荐',t=>{
+  for(const mode of [null,'开启','推荐']) {
+    const a=fixture(t)
+    if(mode) a.enable(mode)
+    const before=a.view()
+    assert.match(a.cmd('推荐带旧评'),/逐轮回执.*私藏 推荐/)
+    a.ask('确认')
+    assert.deepEqual(a.view(),before)
+    if(!mode) a.enable('推荐')
+    a.chat('听歌',first+'批注：清晨的薄雾。')
+    assert.equal(a.view().pages[0].notes[0].text,'清晨的薄雾。')
+    const hint=a.ask(ref)
+    if(mode!=='开启') assert.match(hint,/山岚邮局/)
+    assert.doesNotMatch(hint,/清晨的薄雾/)
+  }
+})
+test('带旧评申请与验证两轮都要有宿主凭据，不能在半途换用旧协议',t=>{
+  for(const [command,wake] of [[{},true],[{verifiedOwnerInput:true},undefined],
+    [{verifiedOwnerInput:false},true],[{verifiedOwnerInput:true},false]]) {
+    const a=fixture(t)
+    a.enable('推荐')
+    const prior=a.view()
+    a.cmd('推荐带旧评',command)
+    a.message('确认')
+    a.before('确认',wake===undefined?{}:{replyDeliveryAvailable:wake})
+    assert.deepEqual(a.view(),prior)
+  }
+})
+test('已核验的短评不向面板展示授权编号，编辑、撤销及备份恢复都不能复活被收回的旧评',t=>{
+  const a=fixture(t)
+  verifyQuotes(a)
+  a.delivered(request(a),[first+'批注：檐下清风。'])
+  const {grant}=JSON.parse(fs.readFileSync(a.file('book')))
+  assert.ok(grant.verifiedQuote?.id)
+  assert.ok(!JSON.stringify(a.view()).includes(grant.verifiedQuote.id))
+  assert.match(named(a),/檐下清风/)
+  a.action('backup')
+  const {id}=a.view().pages[0]
+  a.action('correct',{id,index:0,note:'手工更正'})
+  a.action('undo')
+  assert.equal(a.view().pages[0].notes[0].text,'檐下清风。')
+  assert.doesNotMatch(named(a),/檐下清风/)
+  a.restore('snapshot')
+  assert.equal(a.view().mode,'暂停')
+  verifyQuotes(a)
+  a.action('access',{id,access:'topic'})
+  assert.doesNotMatch(named(a),/檐下清风/)
+})
 
 test('新宿主只收核准整句，旧回调先到、晚到和重复送达都不能抢写或多写',t=>{
   const a=fixture(t)
@@ -65,7 +212,7 @@ test('回礼理由与关联同次保存，一次撤销恢复折角',t=>{
 
 test('整句按原授权检查旧评边界，不能拿先到的半句规避 60 字',t=>{
   for(const mode of ['开启','推荐','推荐带旧评']) for(const len of [60,61]) {
-    const a=fixture(t)
+    const a=fixture(t,{receipts:true})
     a.enable(mode)
     const token=request(a)
     const start='风'.repeat(27)
@@ -91,7 +238,7 @@ test('错会话、打断、超时、重新加载、变更册页或暂停后一�
     (a,token)=>a.delivered(token,[]),
   ]){
     const a=fixture(t)
-    a.enable('推荐带旧评')
+    verifyQuotes(a)
     const token=request(a)
     interrupt(a,token)
     a.delivered(token,[first])

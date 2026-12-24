@@ -27,7 +27,7 @@ test('打包白名单忽略缓存和额外文件，产物可重现且不含测�
   const dir=path.join(tmp,'unpacked')
   py('-m','zipfile','-e',zip,dir)
   const meta=JSON.parse(fs.readFileSync(path.join(dir,'extension.json')))
-  assert.equal(meta.version,'0.2.1')
+  assert.equal(meta.version,'0.2.2')
   assert.equal(file,id+'-v'+meta.version+'.zip')
   assert.deepEqual(meta.capabilities,['filesystem'])
   const smoke=execFileSync(process.execPath,['--input-type=module','-e',

@@ -8,10 +8,10 @@ const {apply}=await import('../extensions/hakimi-scrapbook/book.mjs').catch(e=>{
 function album() {
   assert.equal(typeof apply,'function','需要可独立验证的书页操作')
   const b={schema:1,seen:[],pages:[],undo:null,enabled:true,recall:true,
-    grant:{id:randomUUID(),at:1,active:true,quote:randomUUID(),since:1}}
+    grant:{id:randomUUID(),at:1,active:true,verifiedQuote:{id:randomUUID(),since:1}}}
   let clock=10
   const act=(op,d={},author)=>apply(b,{op,...d},++clock,author)
-  const cat=(op,d)=>act(op,d,'cat')
+  const cat=(op,d)=>apply(b,{op,...d},++clock,'cat',true)
   cat('add',{title:'夜行',note:'有点长'})
   const id=b.pages[0].id
   return {b,act,cat,id,get:()=>b.pages[0]}
@@ -20,14 +20,15 @@ test('前后两句来源清楚，改字不增笔，手工整理不能伪造猫�
   const {b,act,cat,id,get}=album()
   const first=get().notes[0]
   assert.equal(first.by,'cat')
-  assert.equal(first.quote,b.grant.quote)
+  assert.equal(first.verifiedQuote,b.grant.verifiedQuote.id)
   assert.equal(get().period,b.grant.id)
-  act('note',{id,note:'手写',by:'cat',quote:b.grant.quote})
+  act('note',{id,note:'手写',by:'cat',delivered:true,verifiedQuote:b.grant.verifiedQuote.id})
   cat('rethink',{id,note:'现在正好'})
   const [,mine,later]=get().notes
   assert.ok(first.id && mine.id!==first.id)
   assert.equal(mine.by,'owner')
   assert.equal(mine.quote,undefined)
+  assert.equal(mine.verifiedQuote,undefined)
   assert.equal(later.type,'rethink')
   assert.equal(later.replyTo,first.id)
   cat('rethink',{id,note:'再改一下'})
@@ -39,10 +40,10 @@ test('前后两句来源清楚，改字不增笔，手工整理不能伪造猫�
   assert.equal(get().notes.length,4)
   assert.equal(get().notes[0].at,first.at)
   assert.ok(get().notes[0].edited)
-  assert.equal(get().notes[0].quote,undefined)
+  assert.equal(get().notes[0].verifiedQuote,undefined)
   act('undo')
   assert.equal(get().notes[0].text,'有点长')
-  assert.equal(get().notes[0].quote,undefined)
+  assert.equal(get().notes[0].verifiedQuote,undefined)
 })
 test('旧手记不猜作者，缺证据的改口独立显示，手写可指明回应哪一条',()=>{
   const {act,cat,id,get}=album()
@@ -92,7 +93,7 @@ test('排除优先，撤销和恢复不能自动恢复旧评与主动分享资�
   act('archive',{id})
   act('restore',{id})
   assert.equal(get().access,'local')
-  assert.ok(!get().fold && !get().notes[0].quote)
+  assert.ok(!get().fold && !get().notes[0].verifiedQuote)
   assert.throws(()=>cat('fold',{id,scene:'天气'}))
 })
 test('解除关联前两端作品身份不可变更，已递出的作品也不能换名',()=>{
