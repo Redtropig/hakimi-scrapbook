@@ -135,6 +135,50 @@ test('主动与偶遇共享 24 小时，七天内不同作。重启、回拨、�
   assert.match(a.proactive(),/回家/)
   assert.doesNotMatch(fs.readFileSync(a.file('rhythm'),'utf8'),/风声|回家|收工|55005|细雨/)
 })
+test('点名已选入的《不想聊》能查到书页，重启后仍可主动选题',t=>{
+  const a=ready(t,'推荐')
+  const page=a.action('add',{title:'不想聊',note:'手写短评'}).pages.at(-1)
+  a.action('access',{id:page.id,access:'topic'})
+  const before=fs.readFileSync(a.file('rhythm'))
+  const hint=a.ask('还记得《不想聊》吗')
+  assert.match(hint,/不想聊/)
+  assert.doesNotMatch(hint,/手写短评/)
+  assert.deepEqual(fs.readFileSync(a.file('rhythm')),before)
+  a.again()
+  assert.match(a.proactive(),/风声/)
+})
+test('只忽略明确点名的标题内拒绝词，书名外的偏好与拒绝仍保守处理',t=>{
+  const a=ready(t)
+  const page=a.action('add',{title:'不想长大',version:'现场版'}).pages.at(-1)
+  a.action('access',{id:page.id,access:'topic'})
+  a.chat('《不想长大》现场版','给这页添一句：后来喜欢上了间奏。')
+  assert.match(a.ask('还记得《不想长大》（现场版）吗'),/后来喜欢上了间奏/)
+  for(const q of ['不想听太吵的，翻翻私藏','不想翻翻私藏','不想聊《不想长大》现场版'])
+    assert.equal(a.ask(q),'',q)
+  a.again()
+  assert.equal(a.proactive(),'')
+  a.advance(day)
+  assert.match(a.proactive(),/风声/)
+  a.ask('《不想长大》现场版不再拿这页推荐')
+  assert.equal(a.view().pages.at(-1).access,'local')
+  assert.doesNotMatch(a.ask('《不想长大》现场版'),/间奏|不想长大/)
+})
+test('书名外的静默要求在唤醒前生效，歧义或无资格的标题不能取消静默',t=>{
+  for(const q of ['今天别推荐《不想聊》现场版','《不想聊》现场版今天别推荐','《不想聊》和《风声》',
+    '《不想聊》','《不想聊》翻唱版','《别打扰我》','《我想休息》','《不想聊','《不想聊》现场版（不确定）']){
+    const a=ready(t)
+    for(const version of ['现场版','录音室版']){
+      const page=a.action('add',{title:'不想聊',version}).pages.at(-1)
+      a.action('access',{id:page.id,access:'topic'})
+    }
+    a.action('add',{title:'别打扰我'})
+    a.message(q)
+    a.again()
+    assert.equal(a.proactive(),'',q)
+    a.advance(day)
+    assert.match(a.proactive(),/风声/,q)
+  }
+})
 test('拒绝或倾诉后静默一天，只保存截止时间。点名可查，长期排除不自动解除',t=>{
   for(const q of ['今天别推荐','先听我吐槽','我现在要睡了','我很忙，先别推荐《风声》']){
     const a=ready(t)

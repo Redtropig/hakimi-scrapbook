@@ -191,13 +191,20 @@ test('读取失败只给出修复路径，设置先可见暂停，禁止直接�
   assert.ok(button($('fields'),'查看手动快照'))
 })
 test('关联表单目标有版本，提交使用打开时版本，空目标不提交',async()=>{
-  const {$,out}=await panel({...initial,pages:[...pages,{...pages[0],id:'two',title:'纸船',version:'现场版'}]})
+  const seed={...initial,pages:[...pages,{...pages[0],id:'two',title:'纸船',version:'现场版'}]}
+  const {$,out,deliver}=await panel(seed)
+  $('refresh').onclick()
   $('organize').onclick()
   button($('fields'),'关联回礼').onclick()
   const select=walk($('fields')).find(e=>e.name==='fromId')
   assert.ok(walk(select).some(e=>e.textContent?.includes('现场版')))
+  await deliver({...seed,rev:'two'})
+  select.value=''
+  $('confirm').onclick()
+  assert.equal(out.length,0)
   select.value='two'
   $('confirm').onclick()
+  assert.equal(out.length,1)
   assert.equal(out[0].payload.fromId,'two')
   assert.equal(out[0].payload.id,'demo')
   assert.equal(out[0].payload.rev,'one')

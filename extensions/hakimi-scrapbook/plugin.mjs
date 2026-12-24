@@ -32,6 +32,15 @@ function target(intent,gate) {
   return {...gate.ref,...intent}
 }
 
+// Only a single eligible work can disambiguate a refusal inside its title.
+// Keep the brackets so words on either side cannot form a new instruction.
+function refusalText(b,q,ref) {
+  if(!b.recall || !ref || !skip(ref.title)) return q
+  const hits=match(b.pages,ref)
+  if(hits.length!==1 || rights(b,hits[0])==='local') return q
+  return q.replace(/《[^《》]+》/u,'《》')
+}
+
 export function createPlugin(home,clock=Date.now) {
   // Entry loading and the store's static checks must have no filesystem side effects.
   const db=()=>storage(home)
@@ -100,6 +109,9 @@ export function createPlugin(home,clock=Date.now) {
       try {
         const store=db(), b=store.read()
         if(!b?.grant || !belongs(b,proof.key)) return {}
+        let ref
+        try { ref=reference(c.text.trim()) } catch { /* Invalid titles cannot override a request for quiet. */ }
+        if(!hold(refusalText(b,c.text,ref))) return {}
         quietUntil=Math.max(quietUntil,now+86_400_000)
         try {
           if(store.reserve(b.rev,now,null)) return {}
@@ -144,9 +156,10 @@ export function createPlugin(home,clock=Date.now) {
       return candidate?{extraPrompt:candidate.text}:{}
     }
     const ref=reference(q)
-    if(skip(q)) {
+    const request=refusalText(b,q,ref)
+    if(skip(request)) {
       reset()
-      if(ref && /不再拿这页推荐/.test(q)) {
+      if(ref && /不再拿这页推荐/.test(request)) {
         const hits=match(b.pages,ref)
         if(hits.length===1 && !hits[0].archived) store.write(b.rev,draft=>
           apply(draft,{op:'access',id:hits[0].id,access:'local'},now))

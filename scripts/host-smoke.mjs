@@ -259,9 +259,9 @@ try {
   const next=await manager.runHook('onBeforeWake',opportunity)
   assert.ok(!next.extraPrompts.some(x=>x.text.includes('初雪')))
   // Older sandboxes enumerate arbitrary hook names without implementing them.
+  await message('《初雪》')
   if(delivered || process.argv.includes('--expect-delivery')){
-    await message('《初雪》')
-    assert.equal(typeof delivered,'function')
+    assert.equal(typeof delivered,'function','expected a verified reply callback for this turn')
     const intro='给《初雪》改个口：刚才只听到了风声'
     const end='仔细听还有片树叶轻轻落下来。'
     const before=await action('view')
@@ -273,7 +273,7 @@ try {
     assert.equal(updated.pages.at(-1).notes.length,2)
     assert.equal(updated.pages.at(-1).notes.at(-1).text,'刚才只听到了风声，'+end)
     console.log('PASS · opt-in receipt, legacy hooks suppressed, one complete review')
-  }
+  } else console.log('SKIP · verified reply test: host returned no delivery callback for this turn')
   console.log('PASS · shared prompts, profiles, proactive cooldown')
   console.log('PASS · isolated host, panel, enrollment, capture, recall, scope, replacement, quarantine, restore, re-enable, pause, interrupted recovery, read-only preview')
 } finally {
