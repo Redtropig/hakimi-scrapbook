@@ -27,12 +27,13 @@ test('打包白名单忽略缓存和额外文件，产物可重现且不含测�
   const dir=path.join(tmp,'unpacked')
   py('-m','zipfile','-e',zip,dir)
   const meta=JSON.parse(fs.readFileSync(path.join(dir,'extension.json')))
-  assert.equal(meta.version,'0.2.0')
+  assert.equal(meta.version,'0.2.1')
+  assert.equal(file,id+'-v'+meta.version+'.zip')
   assert.deepEqual(meta.capabilities,['filesystem'])
   const smoke=execFileSync(process.execPath,['--input-type=module','-e',
     "import app,{demoHTML} from './unpacked/index.mjs';console.log(app.version,app.actions.panel.run().html.includes('留着给你'),demoHTML().includes('看看后来'))"],
     {cwd:tmp,encoding:'utf8',windowsHide:true})
-  assert.equal(smoke.trim(),'0.2.0 true true')
+  assert.equal(smoke.trim(),meta.version+' true true')
   assert.match(names,/extension.json/)
   assert.match(names,/panel.html/)
   assert.doesNotMatch(names,/local-only|book.json|cache|scripts|test\//)

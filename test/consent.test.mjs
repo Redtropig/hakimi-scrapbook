@@ -48,6 +48,18 @@ test('不信任无入站凭证、非本人、引用、转发、触发错位、�
     assert.equal(a.view().bound,false,String(check))
   }
 })
+test('多行私聊不能完成绑定或扩大授权，明确拒绝还会取消待验证的申请',t=>{
+  const a=fixture(t)
+  a.cmd('推荐')
+  a.ask('晚上好\n听听歌')
+  assert.equal(a.view().bound,false)
+  a.enable('开启')
+  a.cmd('推荐带旧评')
+  a.ask('我来啦\r\n今天别推荐')
+  assert.equal(a.view().mode,'基础')
+  a.ask('下一句')
+  assert.equal(a.view().mode,'基础')
+})
 test('旧版仅沿用原回忆，读取不改字节，降低后面板不能再扩大',t=>{
   const a=fixture(t)
   const s=storage(a.home), b=s.bind(a.owner.sessionKey)
