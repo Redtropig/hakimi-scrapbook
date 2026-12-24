@@ -74,7 +74,8 @@ export function createPlugin(home,clock=Date.now) {
         enroll=null
         if(Object.hasOwn(c,'verifiedOwnerInput') && c.verifiedOwnerInput!==true) return {handled:true}
         if(args==='推荐带旧评' && c.verifiedOwnerInput!==true)
-          return reply('引用旧评需要支持逐轮回执的宿主。当前设置未改变，可改选 /私藏 推荐，不带批注。')
+          return reply('引用旧评需要宿主支持逐轮回执。当前设置未改变。已有普通推荐，无需重选。'+
+            '/私藏 推荐 不带批注，完成验证会开启主动候选，即使之前关过。用 /私藏 状态 核对，如需关闭请发 /私藏 关闭主动。')
         const b=db().read()
         if(b && !belongs(b,key)) return {handled:true}
         enroll={key,mode:args,at:clock(),rev:b?.rev??null,migrate:b?.schema===1 && args!=='开启'}

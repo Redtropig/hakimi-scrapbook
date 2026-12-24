@@ -26,6 +26,36 @@ test('三个完整指令给出不同范围，验证轮不注入也不落笔，�
     assert.match(a.cmd('状态'),new RegExp(mode))
   }
 })
+test('旧宿主提示已有推荐无需重选，拒绝旧评后仍能点名且不恢复主动候选',t=>{
+  const a=fixture(t)
+  a.enable('推荐')
+  a.chat('听歌',line)
+  a.cmd('关闭主动')
+  const warning=a.cmd('推荐带旧评')
+  assert.match(warning,/推荐.*无需重选/)
+  assert.match(warning,/验证.*开启主动候选.*\/私藏 关闭主动/)
+  a.ask('确认')
+  assert.match(a.ask('《拂晓》'),/拂晓/)
+  assert.equal(a.view().active,false)
+})
+test('重新选择普通推荐先提示主动范围，验证后原有随缘页才重新参与',t=>{
+  const a=fixture(t)
+  a.enable('推荐')
+  a.chat('听歌',line)
+  a.chat('音乐','《拂晓》先留着，随缘再分享')
+  a.cmd('关闭主动')
+  const notice=a.cmd('推荐')
+  assert.match(notice,/验证.*开启主动候选.*\/私藏 关闭主动/)
+  assert.equal(a.view().active,false)
+  a.ask('确认')
+  a.again()
+  assert.match(a.cmd('状态'),/主动候选开/)
+  const prompt=a.proactive()
+  assert.match(prompt,/拂晓/)
+  assert.doesNotMatch(prompt,/站台好长/)
+  a.cmd('关闭主动')
+  assert.equal(a.view().active,false)
+})
 test('不信任无入站凭证、非本人、引用、转发、触发错位、自动唤醒和过期申请',t=>{
   for(const check of [
     a=>a.wake('好'),a=>a.ask('/帮助'),a=>a.ask('转发：晚上好'),a=>a.ask('“晚上好”'),
