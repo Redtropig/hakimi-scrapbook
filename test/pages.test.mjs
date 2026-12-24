@@ -76,3 +76,23 @@ test('兼容字符先规范化再折叠大小写',()=>{
   assert.deepEqual(pages.find([item],'a'),[item])
   assert.deepEqual(pages.match([item],{title:'a'}),[item])
 })
+
+test('明确改口、折角、递出和有方向的回礼，只有回礼可含两个作品',()=>{
+  const parse=s=>pages.listen([s])
+  assert.deepEqual(parse('给《夜行》现场版改个口：铃声正好。'),
+    {op:'rethink',title:'夜行',version:'现场版',note:'铃声正好。'})
+  assert.deepEqual(parse('把《雨棚》回给《夜行》现场版，都是下班路上的声音。'),
+    {op:'gift',title:'雨棚',from:{title:'夜行',version:'现场版'},reason:'都是下班路上的声音。'})
+  assert.deepEqual(parse('《雨棚》先留着，适合收工时看'),{op:'fold',title:'雨棚',scene:'收工'})
+  assert.deepEqual(parse('《雨棚》先留着，随缘再分享。'),{op:'fold',title:'雨棚',scene:'随缘'})
+  assert.deepEqual(parse('之前留的《雨棚》，现在想给你看'),{op:'offer',title:'雨棚'})
+  assert.equal(parse('《雨棚》收进册子，贴个随缘。').op,'add')
+  for(const s of ['《雨棚》先留着','《雨棚》适合收工时看','《雨棚》先留着，适合雨天和收工时看',
+    '我倒是喜欢《夜行》和《雨棚》','把《雨棚》回给《夜行》，比如这样','把《雨棚》回给《夜行》 https://',
+    '把《雨棚》回给《夜行》，《海》也行','转发：给《夜行》改个口：好听','若是把《雨棚》回给《夜行》',
+    '把《北风》回给《月亮》，再把这页先收进抽屉','把《北风》回给《月亮》，再给这页补一笔',
+    '给《夜行》改个口：这句是示范','《夜行》改个口：好听，先留着，随缘再分享','给《夜行》改个口：先别外传'])
+    assert.equal(parse(s),null,s)
+  for(const other of ['回给谁呢','撤回','我举个例子','《海》也行','先收进抽屉'])
+    assert.equal(pages.listen(['把《雨棚》回给《夜行》',other]),null)
+})

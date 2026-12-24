@@ -1,13 +1,13 @@
 {
   "name": "hakimi-scrapbook",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "猫猫的私藏册 · 在本机保存音乐和影片手记",
   "license": "MIT",
   "engines": { "node": ">=22.17" },
   "scripts": {
-    "test": "node --test --test-isolation=none",
+    "test": "node --test --test-concurrency=1",
     "package": "python scripts/package.py && node scripts/export-demo.mjs",
     "preview": "node scripts/preview.mjs"
   }

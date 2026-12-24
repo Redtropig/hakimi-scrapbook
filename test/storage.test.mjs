@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import {randomUUID} from 'node:crypto'
 const mod=await import('../extensions/hakimi-scrapbook/storage.mjs').catch(e=>{
   if(e.code!=='ERR_MODULE_NOT_FOUND') throw e
   return {}
@@ -18,6 +19,34 @@ function setup(t) {
   return {open,dir:path.join(home,'hakimi-scrapbook'),temp,home}
 }
 const key='qq:private:11001'
+test('两千页和一百五十条恰好可读写，再多一条也不替换原册和备份',t=>{
+  const {open,dir}=setup(t)
+  const s=open()
+  const b=s.write(s.bind(key).rev,d=>{
+    for(let i=0;i<2000;i++) d.pages.push({id:randomUUID(),created:1,lastRead:0,archived:false,kind:'音乐',
+      title:'夜曲'+i,version:'',author:'',source:'',tags:[],notes:[]})
+    d.pages[0].notes=Array.from({length:150},()=>({at:1,text:'雨天'}))
+  })
+  const images=()=>['book','previous'].map(x=>fs.readFileSync(path.join(dir,x+'.json')))
+  const before=images()
+  assert.equal(s.read().pages.length,2000)
+  assert.equal(s.read().pages[0].notes.length,150)
+  assert.throws(()=>s.write(b.rev,d=>d.pages[0].notes.push({at:2,text:'晴天'})))
+  assert.throws(()=>s.write(b.rev,d=>d.pages.push({...d.pages[0],id:randomUUID()})))
+  assert.deepEqual(images(),before)
+})
+test('第二版能保存有来源的文字，损坏的署名、回指和关系不能写入',async t=>{
+  const {apply}=await import('../extensions/hakimi-scrapbook/book.mjs')
+  const s=setup(t).open(), initial=s.bind(key)
+  const b=s.write(initial.rev,d=>apply(d,{op:'add',title:'夜路',note:'灯亮了'},200,'cat'))
+  assert.equal(s.read().pages[0].notes[0].by,'cat')
+  for(const breakIt of [
+    p=>p.notes[0].by='guest',p=>p.notes.push(p.notes[0]),p=>p.fold={scene:'未核实'},
+    p=>p.notes[0].replyTo=p.notes[0].id,p=>p.gifts=[{from:p.id,reason:'',at:100,by:'cat'}],
+    p=>p.access='maybe',p=>p.notes[0].quote='made-up'
+  ]) assert.throws(()=>s.write(b.rev,d=>breakIt(d.pages[0])))
+  assert.equal(s.read().rev,b.rev)
+})
 test('重开沙箱后按绑定读取，数据文件不附带会话标识或原始事件',t=>{
   const {open,dir}=setup(t)
   const store=open()
@@ -281,8 +310,13 @@ test('轮换中断后原册损坏或缺失，预览只读，确认后保全两�
       assert.deepEqual(fs.readFileSync(file(name)),source)
       assert.throws(()=>open().restore(name,ticket))
       const enabled=open().bind(key)
-      open().write(enabled.rev,x=>{ x.recall=true })
-      assert.equal(open().read().recall,true)
+      // Recovery after loss of the primary must not let an unscoped legacy
+      // switch resurrect permissions. A normal edit still has to commit.
+      assert.throws(()=>open().write(enabled.rev,x=>{ x.recall=true }))
+      const next=open().write(enabled.rev,x=>{ x.dismissed=true })
+      assert.notEqual(enabled.rev,next.rev)
+      assert.equal(open().read().dismissed,true)
+      assert.equal(open().read().recall,false)
       assert.equal(fs.existsSync(file('rollback')),false)
       assert.deepEqual(fs.readFileSync(file('interrupted')),pending)
       if(damage===null) assert.equal(fs.existsSync(file('damaged')),false)

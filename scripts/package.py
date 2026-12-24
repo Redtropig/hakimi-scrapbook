@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "extensions" / "hakimi-scrapbook"
 FILES = (
     "LICENSE", "README.md", "extension.json", "index.mjs", "pages.mjs",
-    "panel.css", "panel.html", "panel.js", "plugin.mjs", "storage.mjs", "tram.svg",
+    "book.mjs", "consent.mjs", "prompts.mjs", "plugin.mjs", "storage.mjs",
+    "panel.css", "panel.html", "panel.js", "story.html", "story.js",
+    "tram.svg", "cinema.svg", "window.svg",
 )
 
 

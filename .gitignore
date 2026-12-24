@@ -15,6 +15,10 @@ dist/
 **/book*.json
 **/snapshot*.json
 **/previous*.json
+**/rhythm.json
+**/rollback.json
+**/damaged.json
+**/interrupted.json
 **/identity*.json
 __pycache__/
 .DS_Store
