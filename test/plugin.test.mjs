@@ -522,3 +522,60 @@ test('基础册存满四兆后开启过推荐，仍能恢复最初的快照且�
   assert.equal(result.pages.length,71)
   assert.deepEqual(fs.readFileSync(f),baseline)
 })
+
+function fullBeforeQuiet(t,modern) {
+  const a=fullBook(t,modern)
+  a.action('backup')
+  a.action('undo')
+  a.start({args:'推荐'})
+  a.wake('同意')
+  const file=name=>path.join(a.dir,name+'.json')
+  fs.renameSync(file('previous'),file('rollback'))
+  a.wake('今天别推荐')
+  assert.equal(a.view().mode,'基础')
+  const until=JSON.parse(fs.readFileSync(file('book'))).retryAfter
+  assert.ok(until>0)
+  const ticket=a.p.actions.preview.run({payload:{name:'snapshot'}}).ticket
+  return {a,file,until,restore:()=>a.action('recover',{name:'snapshot',ticket})}
+}
+test('满册没有空位时只延长同册限频，保留七天的作品记录和回退版本',t=>{
+  for(const modern of [false,true]) {
+    const {file,until,restore}=fullBeforeQuiet(t,modern)
+    const journal=JSON.parse(fs.readFileSync(file('rhythm')))
+    journal.items=[{key:'a'.repeat(64),at:journal.at-86400000}]
+    journal.until=journal.at
+    fs.writeFileSync(file('rhythm'),JSON.stringify(journal))
+    const before=fs.readFileSync(file('book'))
+    const recovered=restore()
+    assert.equal(recovered.mode,'暂停')
+    assert.equal(recovered.pages.length,71)
+    assert.ok(fs.statSync(file('book')).size<=4*1024*1024+70)
+    assert.deepEqual(JSON.parse(fs.readFileSync(file('rhythm'))),{...journal,until})
+    assert.deepEqual(fs.readFileSync(file('previous')),before)
+  }
+})
+test('满册且静默无处可写时不替换原件，期限届满可用同一份预览恢复',t=>{
+  const {a,file,restore}=fullBeforeQuiet(t,true)
+  const journal=fs.readFileSync(file('rhythm'))
+  const images=()=>['book','snapshot','previous'].map(n=>fs.readFileSync(file(n)))
+  const before=images()
+  const foreign={...JSON.parse(journal),book:'a'.repeat(64)}
+  for(const content of ['{',JSON.stringify(foreign),null,journal]){
+    if(content===null) fs.unlinkSync(file('rhythm'))
+    else fs.writeFileSync(file('rhythm'),content)
+    const rename=fs.renameSync
+    const fault=t.mock.method(fs,'renameSync',(src,dest)=>{
+      if(content===journal && dest===file('rhythm')) throw Error('write blocked')
+      return rename(src,dest)
+    })
+    try { assert.throws(restore,/静默.*恢复/) }
+    finally { fault.mock.restore() }
+    if(content===null) assert.ok(!fs.existsSync(file('rhythm')))
+    else assert.deepEqual(fs.readFileSync(file('rhythm')),Buffer.from(content))
+    assert.deepEqual(images(),before)
+    assert.ok(!fs.existsSync(file('rollback')))
+  }
+  a.advance(86400000)
+  assert.equal(restore().mode,'暂停')
+  assert.deepEqual(fs.readFileSync(file('rhythm')),journal)
+})

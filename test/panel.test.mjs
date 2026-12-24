@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
+import {fixture} from '../scripts/fixture.mjs'
 
 // Drive the packaged panel with a minimal DOM and a delayed, synthetic host.
 const script=fs.readFileSync(new URL('../extensions/hakimi-scrapbook/panel.js',import.meta.url),'utf8')
@@ -222,6 +223,91 @@ test('有回礼或递出历史时，编辑表单对标题、来源和版本显�
     for(const field of ['title','version','source']) assert.equal(controls.find(e=>e.name===field).readOnly,true)
     assert.ok(controls.some(e=>e.textContent?.includes('另建一页')))
   }
+})
+function giftPair(t) {
+  const a=fixture(t)
+  a.enable()
+  const from=a.action('add',{title:'纸船'}).pages[0]
+  const gift=a.action('add',{title:'夜灯',version:'现场版'}).pages[1]
+  a.action('gift',{id:gift.id,fromId:from.id,reason:'藏在角落的短句'})
+  return {a,from,gift}
+}
+test('归档任一端后只在抽屉页整理时可解除，编辑不必放回书架或重开分享',async t=>{
+  for(const side of ['from','gift']) {
+    const {a,from,gift}=giftPair(t)
+    const [hidden,visible]=side==='from'?[from,gift]:[gift,from]
+    a.action('access',{id:hidden.id,access:'active',scene:'随缘'})
+    a.action('archive',{id:hidden.id})
+    const {$,out,deliver}=await panel(a.view())
+    assert.equal($('title').textContent,visible.title)
+    assert.equal($('connections').hidden,true)
+    $('organize').onclick()
+    assert.equal(button($('fields'),'解除关联'),undefined)
+    assert.ok(!walk($('fields')).some(e=>e.textContent?.includes(hidden.title)))
+    $('close').onclick()
+    $('box').onclick()
+    assert.equal($('title').textContent,hidden.title)
+    assert.equal($('connections').hidden,true)
+    $('organize').onclick()
+    assert.ok(button($('fields'),'解除关联'))
+    assert.ok(!walk($('fields')).some(e=>e.textContent?.includes('藏在角落')))
+    walk($('fields')).find(e=>e.onclick && e.textContent.includes(visible.title)).onclick()
+    const request=out[0].payload
+    assert.equal(request.op,'unlink')
+    assert.equal(request.id,gift.id)
+    assert.equal(request.fromId,from.id)
+    await deliver(a.action(request.op,request))
+    assert.equal($('title').textContent,hidden.title)
+    editForm($)
+    const title=walk($('fields')).find(e=>e.name==='title')
+    assert.ok(!title.readOnly)
+    title.value='雾中'
+    $('confirm').onclick()
+    const edit=out[0].payload
+    await deliver(a.action(edit.op,edit))
+    const saved=a.view().pages.find(p=>p.id===hidden.id)
+    assert.equal(saved.title,'雾中')
+    assert.equal(saved.archived,true)
+    assert.equal(saved.range,'local')
+    assert.equal(saved.fold,undefined)
+  }
+})
+test('两页都归档时可以区分双向回礼，只解除选中的方向',async t=>{
+  const {a,from,gift}=giftPair(t)
+  a.action('gift',{id:from.id,fromId:gift.id})
+  for(const id of [from.id,gift.id]) a.action('archive',{id})
+  const {$,out,deliver}=await panel(a.view())
+  $('box').onclick()
+  assert.equal($('connections').hidden,true)
+  $('organize').onclick()
+  const choices=walk($('fields')).filter(e=>e.onclick && e.textContent.includes('夜灯'))
+  assert.equal(choices.length,2)
+  assert.notEqual(choices[0].textContent,choices[1].textContent)
+  choices.find(e=>e.textContent.includes('本页回给《夜灯》现场版')).onclick()
+  const request=out[0].payload
+  await deliver(a.action(request.op,request))
+  const [one,two]=a.view().pages
+  assert.equal(one.gifts.length,0)
+  assert.equal(two.gifts[0].from,from.id)
+  assert.ok(one.archived && two.archived)
+})
+test('抽屉解除操作仍使用整理时的修订号，过期请求保留关联',async t=>{
+  const {a,from,gift}=giftPair(t)
+  const seed=a.action('archive',{id:gift.id})
+  const {$,out,deliver}=await panel(seed)
+  $('box').onclick()
+  $('refresh').onclick()
+  $('organize').onclick()
+  const remove=walk($('fields')).find(e=>e.onclick && e.textContent.includes(from.title))
+  assert.ok(remove)
+  await deliver(a.action('edit',{id:from.id,author:'小雨'}))
+  remove.onclick()
+  const request=out[0].payload
+  assert.equal(request.rev,seed.rev)
+  assert.throws(()=>a.action(request.op,request),/刷新/)
+  await deliver(null,false)
+  assert.ok($('popup').open)
+  assert.equal(a.view().pages[1].gifts[0].from,from.id)
 })
 test('未授予主动资格时，选择范围不允许直接加入主动分享',async()=>{
   const {$}=await panel({...initial,mode:'推荐',recall:true,active:false})
