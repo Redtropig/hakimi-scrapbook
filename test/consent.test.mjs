@@ -7,7 +7,7 @@ import {storage} from '../extensions/hakimi-scrapbook/storage.mjs'
 const line='《拂晓》收进册子，贴个夜车。批注：站台好长。'
 test('三个完整指令给出不同范围，验证轮不注入也不落笔，同册重启沿用选择',t=>{
   for(const [cmd,mode,quote] of [['开启','基础',false],['推荐','推荐',false],['推荐带旧评','推荐带旧评',true]]){
-    const a=fixture(t)
+    const a=fixture(t,{receipts:true})
     const help=a.cmd('')
     assert.match(help,/推荐.*推荐带旧评.*开启/s)
     const intro=a.cmd(cmd)
@@ -42,14 +42,16 @@ test('不信任无入站凭证、非本人、引用、转发、触发错位、�
     a=>{a.cmd('取消');a.ask('好')},a=>{a.again();a.ask('好')},
     a=>{a.cmd('暂停');a.ask('好')}
   ]) {
-    const a=fixture(t)
-    a.cmd('推荐带旧评')
-    check(a)
-    assert.equal(a.view().bound,false,String(check))
+    for(const mode of ['推荐','推荐带旧评']) {
+      const a=fixture(t,{receipts:mode==='推荐带旧评'})
+      assert.match(a.cmd(mode),/五分钟/)
+      check(a)
+      assert.equal(a.view().bound,false,String(check))
+    }
   }
 })
 test('多行私聊不能完成绑定或扩大授权，明确拒绝还会取消待验证的申请',t=>{
-  const a=fixture(t)
+  const a=fixture(t,{receipts:true})
   a.cmd('推荐')
   a.ask('晚上好\n听听歌')
   assert.equal(a.view().bound,false)
@@ -61,7 +63,7 @@ test('多行私聊不能完成绑定或扩大授权，明确拒绝还会取消�
   assert.equal(a.view().mode,'基础')
 })
 test('旧版仅沿用原回忆，读取不改字节，降低后面板不能再扩大',t=>{
-  const a=fixture(t)
+  const a=fixture(t,{receipts:true})
   const s=storage(a.home), b=s.bind(a.owner.sessionKey)
   s.write(b.rev,d=>{d.recall=true})
   const original=fs.readFileSync(a.file('book'))
@@ -80,7 +82,7 @@ test('旧版仅沿用原回忆，读取不改字节，降低后面板不能再�
   assert.throws(()=>a.action('quotes',{value:true}))
 })
 test('撤销、只隔离与备份恢复不得复活权限，指令状态不含书页和身份',t=>{
-  const a=fixture(t)
+  const a=fixture(t,{receipts:true})
   a.enable('推荐带旧评')
   a.chat('听歌',line)
   const r=a.cmd('状态')

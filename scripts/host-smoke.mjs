@@ -226,13 +226,23 @@ try {
   fs.writeFileSync(path.join(sample,'index.mjs'),"export default {id:'local-fixture',name:'演示',version:'1.0.0',module:'daily',hooks:{onBeforeWake(c){return c.reason==='proactiveCheck'?{extraPrompt:'鱼缸'.repeat(150)}:{}}}}")
   manager=open(intact)
   await manager.init()
-  await manager.runCommand('/私藏 推荐带旧评',command,liveInput())
+  const permitsQuotes=typeof (await message('确认通知方式')).replyDelivery==='function'
+  if(process.argv.includes('--expect-delivery')) assert.ok(permitsQuotes,'missing verified wake')
+  const priorMode=await action('view')
+  const enrollment=await manager.runCommand('/私藏 推荐带旧评',command,liveInput())
+  if(!permitsQuotes) {
+    assert.match(enrollment.reply,/逐轮回执.*私藏 推荐/)
+    await message('确认')
+    assert.deepEqual(await action('view'),priorMode,'unsupported requests must not change consent')
+    await manager.runCommand('/私藏 推荐',command,liveInput())
+  }
   await message('确认')
-  assert.equal((await action('view')).quotes,true)
+  assert.equal((await action('view')).quotes,permitsQuotes)
   await message('听歌')
   await send('《初雪》收进册子。批注：好像小猫')
   const named=await message('《初雪》')
-  assert.match(named.extraPrompts[0].text,/好像小猫/)
+  assert.match(named.extraPrompts[0].text,/初雪/)
+  assert.equal(named.extraPrompts[0].text.includes('好像小猫'),permitsQuotes)
   await send('《初雪》先留着，随缘再分享')
   const opportunity={...wake,reason:'proactiveCheck',unreadCount:0,recentUserText:''}
   const {extraPrompts}=await manager.runHook('onBeforeWake',opportunity)

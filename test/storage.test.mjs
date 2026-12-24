@@ -47,6 +47,27 @@ test('第二版能保存有来源的文字，损坏的署名、回指和关系�
   ]) assert.throws(()=>s.write(b.rev,d=>breakIt(d.pages[0])))
   assert.equal(s.read().rev,b.rev)
 })
+test('核验授权不能混用旧标记，手工、编辑或无来源批注不得携带新标记',async t=>{
+  const {apply}=await import('../extensions/hakimi-scrapbook/book.mjs')
+  const s=setup(t).open(), initial=s.bind(key)
+  const b=s.write(initial.rev,d=>{
+    d.schema=2
+    d.recall=true
+    d.grant={id:randomUUID(),active:true,at:1,verifiedQuote:{id:randomUUID(),since:2}}
+    apply(d,{op:'add',title:'琴声',note:'窗外'},3,'cat',true)
+  })
+  for(const corrupt of [
+    g=>{g.verifiedQuote.id='bad'},
+    g=>{g.verifiedQuote.since=0},
+    g=>{g.quote=randomUUID();g.since=3},
+    (g,n)=>{n.verifiedQuote='bad'},
+    (g,n)=>{n.verifiedQuote=g.verifiedQuote.id;n.by='owner'},
+    (g,n)=>{n.verifiedQuote=g.verifiedQuote.id;n.edited=true},
+    (g,n)=>{n.verifiedQuote=g.verifiedQuote.id;n.quote=randomUUID()},
+    (g,n)=>{n.verifiedQuote=g.verifiedQuote.id;delete n.id;delete n.by;delete n.type}
+  ]) assert.throws(()=>s.write(b.rev,d=>corrupt(d.grant,d.pages[0].notes[0])),/册页损坏/)
+  assert.deepEqual(s.read(),b)
+})
 test('重开沙箱后按绑定读取，数据文件不附带会话标识或原始事件',t=>{
   const {open,dir}=setup(t)
   const store=open()
