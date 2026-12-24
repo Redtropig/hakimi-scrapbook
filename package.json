@@ -7,7 +7,7 @@
   "license": "MIT",
   "engines": { "node": ">=22.17" },
   "scripts": {
-    "test": "node --test --test-isolation=none",
+    "test": "node --test --test-concurrency=1",
     "package": "python scripts/package.py && node scripts/export-demo.mjs",
     "preview": "node scripts/preview.mjs"
   }
